@@ -1,0 +1,120 @@
+// What the blog keeps: types, themes, entries, a daemon's margin notes. Plain functions over the database.
+import { now, UNCATEGORISED } from "./db.mjs";
+
+export function slugify(text) {
+  const s = String(text).normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
+  return s || "untitled";
+}
+
+const COLOUR = /^#[0-9a-f]{6}$/i;
+
+export function makeStore(db) {
+  const types = {
+    list: () => db.prepare("SELECT * FROM types ORDER BY ord, name").all(),
+    get: (slug) => db.prepare("SELECT * FROM types WHERE slug = ?").get(slug),
+    count: (slug) => db.prepare("SELECT COUNT(*) AS n FROM entries WHERE type = ?").get(slug).n,
+    add({ name, colour = "#cccccc", blurb = "" }) {
+      const name2 = String(name ?? "").trim();
+      if (!name2) throw new Error("A type needs a name.");
+      if (!COLOUR.test(colour)) throw new Error("A colour is #rrggbb.");
+      let slug = slugify(name2), n = 2;
+      while (types.get(slug)) slug = `${slugify(name2)}-${n++}`;
+      const ord = (db.prepare("SELECT MAX(ord) AS m FROM types WHERE builtin = 0").get().m ?? 0) + 1;
+      db.prepare("INSERT INTO types (slug, name, colour, blurb, ord) VALUES (?, ?, ?, ?, ?)").run(slug, name2, colour, blurb, ord);
+      return slug;
+    },
+    update(slug, { name, colour, blurb }) {
+      const t = types.get(slug);
+      if (!t) throw new Error("No such type.");
+      if (colour && !COLOUR.test(colour)) throw new Error("A colour is #rrggbb.");
+      db.prepare("UPDATE types SET name = ?, colour = ?, blurb = ? WHERE slug = ?")
+        .run(String(name ?? t.name).trim() || t.name, colour || t.colour, blurb ?? t.blurb, slug);
+    },
+    /** Removing a type its entries still use asks first; confirmed, those entries become Uncategorised. */
+    remove(slug, { confirm = false } = {}) {
+      const t = types.get(slug);
+      if (!t) throw new Error("No such type.");
+      if (t.builtin) throw new Error("Uncategorised cannot be removed.");
+      const count = types.count(slug);
+      if (count && !confirm) return { needsConfirm: true, count };
+      db.exec("BEGIN");
+      try {
+        db.prepare("UPDATE entries SET type = ?, updated = ? WHERE type = ?").run(UNCATEGORISED, now(), slug);
+        db.prepare("DELETE FROM types WHERE slug = ?").run(slug);
+        db.exec("COMMIT");
+      } catch (e) { db.exec("ROLLBACK"); throw e; }
+      return { removed: true, moved: count };
+    },
+  };
+
+  const themes = {
+    list: () => db.prepare("SELECT * FROM themes ORDER BY ord, name").all(),
+    get: (slug) => db.prepare("SELECT * FROM themes WHERE slug = ?").get(slug),
+    add({ name, prompt }) {
+      const name2 = String(name ?? "").trim();
+      if (!name2 || !String(prompt ?? "").trim()) throw new Error("A theme needs a name and how to retell.");
+      let slug = slugify(name2), n = 2;
+      while (themes.get(slug)) slug = `${slugify(name2)}-${n++}`;
+      const ord = (db.prepare("SELECT MAX(ord) AS m FROM themes").get().m ?? 0) + 1;
+      db.prepare("INSERT INTO themes (slug, name, prompt, ord) VALUES (?, ?, ?, ?)").run(slug, name2, String(prompt).trim(), ord);
+      return slug;
+    },
+    update(slug, { name, prompt }) {
+      const t = themes.get(slug);
+      if (!t) throw new Error("No such theme.");
+      db.prepare("UPDATE themes SET name = ?, prompt = ? WHERE slug = ?").run(String(name || t.name).trim(), String(prompt || t.prompt).trim(), slug);
+    },
+    remove(slug) { db.prepare("DELETE FROM themes WHERE slug = ?").run(slug); },
+  };
+
+  const entries = {
+    get: (id) => db.prepare("SELECT * FROM entries WHERE id = ?").get(id),
+    bySlug: (slug) => db.prepare("SELECT * FROM entries WHERE slug = ?").get(slug),
+    all: () => db.prepare("SELECT * FROM entries ORDER BY COALESCE(published, updated) DESC").all(),
+    published({ type = null, limit = 50 } = {}) {
+      return type
+        ? db.prepare("SELECT * FROM entries WHERE state = 'published' AND type = ? ORDER BY published DESC LIMIT ?").all(type, limit)
+        : db.prepare("SELECT * FROM entries WHERE state = 'published' ORDER BY published DESC LIMIT ?").all(limit);
+    },
+    save({ id = null, title, body_md = "", type, voice = "author", state = "draft" }) {
+      const title2 = String(title ?? "").trim();
+      if (!title2) throw new Error("An entry needs a title.");
+      if (!types.get(type)) throw new Error("Pick a type.");
+      if (!["draft", "published"].includes(state)) throw new Error("Bad state.");
+      const t = now();
+      if (id) {
+        const e = entries.get(id);
+        if (!e) throw new Error("No such entry.");
+        const published = state === "published" ? (e.published ?? t) : e.published;
+        db.prepare("UPDATE entries SET title = ?, body_md = ?, type = ?, voice = ?, state = ?, published = ?, updated = ? WHERE id = ?")
+          .run(title2, body_md, type, voice, state, published, t, id);
+        return id;
+      }
+      let slug = slugify(title2), n = 2;
+      while (entries.bySlug(slug)) slug = `${slugify(title2)}-${n++}`;
+      const r = db.prepare("INSERT INTO entries (slug, title, body_md, type, voice, state, created, published, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(slug, title2, body_md, type, voice, state, t, state === "published" ? t : null, t);
+      return Number(r.lastInsertRowid);
+    },
+    remove(id) {
+      db.prepare("DELETE FROM notes WHERE entry_id = ?").run(id);
+      db.prepare("DELETE FROM versions WHERE target_kind = 'entry' AND target_id = ?").run(id);
+      db.prepare("DELETE FROM entries WHERE id = ?").run(id);
+    },
+  };
+
+  const notes = {
+    of: (entryId, { all = false } = {}) => all
+      ? db.prepare("SELECT * FROM notes WHERE entry_id = ? ORDER BY id").all(entryId)
+      : db.prepare("SELECT * FROM notes WHERE entry_id = ? AND state = 'published' ORDER BY id").all(entryId),
+    add(entryId, voice, body_md) {
+      if (!String(body_md ?? "").trim()) throw new Error("A note needs words.");
+      return Number(db.prepare("INSERT INTO notes (entry_id, voice, body_md, created) VALUES (?, ?, ?, ?)").run(entryId, voice, body_md, now()).lastInsertRowid);
+    },
+    setState(id, state) { db.prepare("UPDATE notes SET state = ? WHERE id = ?").run(state, id); },
+    remove(id) { db.prepare("DELETE FROM notes WHERE id = ?").run(id); },
+  };
+
+  return { db, types, themes, entries, notes };
+}

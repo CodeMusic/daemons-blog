@@ -1,0 +1,110 @@
+// The author's pages: sign in, WRITE, TYPES, VERSIONS, FLAGGED. DRAFT.
+import { escapeHtml as h, excerpt } from "./markdown.mjs";
+import { layout, voiceName, BLOGS } from "./views.mjs";
+
+const csrfField = (csrf) => `<input type="hidden" name="csrf" value="${h(csrf)}">`;
+const flash = (msg, kind = "ok") => (msg ? `<p class="flash ${kind}">${h(msg)}</p>` : "");
+
+export function signinPage({ setup = false, error = "" }) {
+  return layout({ title: setup ? "Set the author" : "Sign in", body: `<section class="panel narrow">
+<h1>${setup ? "Set the author's password" : "Sign in"}</h1>${flash(error, "bad")}
+${setup ? `<p class="hint">Only from home, and only once. At least ten characters.</p>` : ""}
+<form method="post" action="${setup ? "/setup" : "/signin"}" class="stack">
+<label>Name <input name="name" autocomplete="username" value="author" required></label>
+<label>Password <input name="password" type="password" autocomplete="${setup ? "new-password" : "current-password"}" required></label>
+<button>${setup ? "Set it" : "Sign in"}</button></form></section>` });
+}
+
+export function writeList({ entries, types, daemons, user, csrf, msg }) {
+  return layout({ title: "Write", nav: "write", user, body: `<section class="panel">
+<div class="row"><h1>WRITE</h1><a class="button" href="/write/new">New entry</a></div>${flash(msg)}
+<table class="list"><thead><tr><th>Title</th><th>Type</th><th>Voice</th><th>State</th><th>Updated</th></tr></thead><tbody>
+${entries.map((e) => { const t = types.find((x) => x.slug === e.type); return `<tr>
+<td><a href="/write/${e.id}">${h(e.title)}</a></td><td><span class="swatch-sm" style="--c:${h(t?.colour ?? "#888")}"></span>${h(t?.name ?? e.type)}</td>
+<td>${h(voiceName(e.voice, daemons))}</td><td>${e.state === "published" ? `<a href="/entry/${h(e.slug)}/">published</a>` : "draft"}</td>
+<td>${h(e.updated.slice(0, 10))}</td></tr>`; }).join("") || `<tr><td colspan="5" class="empty">No entries yet.</td></tr>`}
+</tbody></table></section>` });
+}
+
+export function editor({ entry, types, daemons, notes, user, csrf, msg, error, voiceReady }) {
+  const e = entry ?? { title: "", body_md: "", type: types[0]?.slug, voice: "author", state: "draft" };
+  const voiceOpts = `<option value="author" ${e.voice === "author" ? "selected" : ""}>The author</option>` +
+    daemons.map((d) => `<option value="daemon:${d.number}" ${e.voice === `daemon:${d.number}` ? "selected" : ""}>${h(d.name)} (${h(d.types.join("/"))})</option>`).join("");
+  return layout({ title: entry ? `Edit: ${entry.title}` : "New entry", nav: "write", user, body: `<section class="panel">
+<p class="crumb"><a href="/write/">WRITE</a></p><h1>${entry ? "Edit" : "New entry"}</h1>${flash(msg)}${flash(error, "bad")}
+<form method="post" action="/write/${entry ? entry.id : "new"}" class="stack editor">${csrfField(csrf)}
+<label>Title <input name="title" value="${h(e.title)}" required></label>
+<div class="row">
+<label>Type <select name="type">${types.map((t) => `<option value="${h(t.slug)}" ${t.slug === e.type ? "selected" : ""}>${h(t.name)}</option>`).join("")}</select></label>
+<label>Voice <select name="voice" id="voice">${voiceOpts}</select></label>
+</div>
+<div class="voice-draft ${voiceReady ? "" : "off"}"><label>Ask the daemon to draft it <input name="prompt" placeholder="What should it write about?"></label>
+<button name="action" value="voice" formnovalidate>Draft in its voice</button><span class="hint">Replaces the text below with its draft; you edit before publishing.</span></div>
+<div class="split"><label>Markdown <textarea name="body_md" id="body" rows="22">${h(e.body_md)}</textarea></label>
+<div><div class="label">Preview</div><div class="prose preview" id="preview"></div></div></div>
+<div class="row"><button name="action" value="draft">Save draft</button><button name="action" value="publish" class="primary">Publish</button>
+${entry?.state === "published" ? `<button name="action" value="unpublish">Unpublish</button>` : ""}
+${entry ? `<a href="/entry/${h(entry.slug)}/">view</a>` : ""}</div></form>
+${entry ? `<h2>In the margin</h2><p class="hint">A daemon's short note beside this entry. Drafted in its voice, kept as a draft until you approve it.</p>
+${(notes ?? []).map((n) => `<div class="note-row"><b>${h(voiceName(n.voice, daemons))}</b> <span class="pending">${h(n.state)}</span><p>${h(excerpt(n.body_md, 400))}</p>
+<form method="post" action="/notes/${n.id}" class="inline">${csrfField(csrf)}${n.state !== "published" ? `<button name="action" value="approve">Approve</button>` : `<button name="action" value="hide">Hide</button>`}<button name="action" value="delete">Delete</button></form></div>`).join("")}
+<form method="post" action="/write/${entry.id}/note" class="stack">${csrfField(csrf)}
+<div class="row"><label>Daemon <select name="voice">${daemons.map((d) => `<option value="daemon:${d.number}">${h(d.name)}</option>`).join("")}</select></label>
+<button name="action" value="draft" ${voiceReady ? "" : "disabled"}>Draft a margin note</button></div>
+<label>Or write it yourself <textarea name="body_md" rows="3"></textarea></label><button name="action" value="save">Save the note</button></form>
+<form method="post" action="/write/${entry.id}/delete" class="danger" onsubmit="return confirm('Delete this entry and its versions?')">${csrfField(csrf)}<button>Delete entry</button></form>` : ""}
+</section>` });
+}
+
+export function typesPage({ types, themes, counts, user, csrf, msg, error, confirm }) {
+  return layout({ title: "Types", nav: "types", user, body: `<section class="panel">
+<h1>TYPES</h1>${flash(msg)}${flash(error, "bad")}
+${confirm ? `<div class="confirm"><p><b>${h(confirm.name)}</b> still has ${confirm.count} ${confirm.count === 1 ? "entry" : "entries"}. If you remove it, ${confirm.count === 1 ? "it becomes" : "they become"} <b>Uncategorised</b>.</p>
+<form method="post" action="/types/${h(confirm.slug)}/remove">${csrfField(csrf)}<input type="hidden" name="confirm" value="1"><button class="primary">Remove it anyway</button> <a href="/types/">Keep it</a></form></div>` : ""}
+<table class="list"><thead><tr><th>Type</th><th>Colour</th><th>What it is</th><th>Entries</th><th></th></tr></thead><tbody>
+${types.map((t) => `<tr>
+<td><input name="name" form="ty-${h(t.slug)}" value="${h(t.name)}" ${t.builtin ? "readonly" : ""}></td><td><input type="color" name="colour" form="ty-${h(t.slug)}" value="${h(t.colour)}"></td>
+<td><input name="blurb" form="ty-${h(t.slug)}" value="${h(t.blurb)}"></td><td>${counts[t.slug] ?? 0}</td>
+<td><form method="post" action="/types/${h(t.slug)}" id="ty-${h(t.slug)}" class="inline">${csrfField(csrf)}<button>Save</button></form>${t.builtin ? `<span class="hint">built in</span>` : `<form method="post" action="/types/${h(t.slug)}/remove" class="inline">${csrfField(csrf)}<button>Remove</button></form>`}</td></tr>`).join("")}
+</tbody></table>
+<form method="post" action="/types/new" class="row add">${csrfField(csrf)}<input name="name" placeholder="A new type" required><input type="color" name="colour" value="#e9c46a"><input name="blurb" placeholder="What it is"><button>Add type</button></form>
+<h2>Retelling themes</h2><p class="hint">What SYNESTHESIA can retell an entry as. The words say how to retell it.</p>
+<table class="list"><tbody>${themes.map((t) => `<tr>
+<td><input name="name" form="th-${h(t.slug)}" value="${h(t.name)}"></td><td class="wide"><input name="prompt" form="th-${h(t.slug)}" value="${h(t.prompt)}"></td>
+<td><form method="post" action="/themes/${h(t.slug)}" id="th-${h(t.slug)}" class="inline">${csrfField(csrf)}<button>Save</button></form>
+<form method="post" action="/themes/${h(t.slug)}/remove" class="inline">${csrfField(csrf)}<button>Remove</button></form></td></tr>`).join("")}</tbody></table>
+<form method="post" action="/themes/new" class="row add">${csrfField(csrf)}<input name="name" placeholder="A new theme" required><input name="prompt" class="wide" placeholder="Retell it as …" required><button>Add theme</button></form>
+</section>` });
+}
+
+export function versionsPage({ versions, targets, themes, user, csrf, msg, synStatus }) {
+  const label = (v) => v.kind === "retelling" ? `retold as ${themes.find((t) => t.slug === v.theme)?.name ?? v.theme}` : v.kind === "image" ? "an image" : "a song";
+  const group = (state) => versions.filter((v) => v.state === state);
+  const row = (v) => { const t = targets[`${v.target_kind}:${v.target_id}`]; return `<div class="vrow">
+<div><b>${h(t?.title ?? "?")}</b> <span class="hint">${h(label(v))} · ${h(v.created.slice(0, 16).replace("T", " "))}${v.error ? ` · ${h(v.error)}` : ""}</span>
+${t ? ` <a href="${h(t.href)}">open</a>` : ""}</div>
+${v.kind === "image" && v.file ? `<img src="/media/${h(v.file)}" class="thumb" alt="">` : ""}${v.kind === "song" && v.file ? `<audio controls preload="none" src="/media/${h(v.file)}"></audio>` : ""}
+${v.kind === "retelling" && v.text ? `<p class="excerpt">${h(excerpt(v.text, 500))}</p>` : ""}
+<form method="post" action="/versions/${v.id}" class="inline">${csrfField(csrf)}
+${v.state === "waiting" ? `<button name="action" value="approve" class="primary">Approve</button><button name="action" value="decline">Decline</button>` : `<button name="action" value="delete">Delete</button>`}</form></div>`; };
+  return layout({ title: "Versions", nav: "versions", user, body: `<section class="panel">
+<h1>VERSIONS</h1>${flash(msg)}<p class="hint">${h(synStatus)}</p>
+<h2>Waiting for you (${group("waiting").length})</h2>${group("waiting").map(row).join("") || `<p class="empty">Nothing waiting.</p>`}
+<h2>Being made (${group("queued").length + group("making").length})</h2>${[...group("making"), ...group("queued")].map(row).join("") || `<p class="empty">Nothing.</p>`}
+<h2>Approved (${group("approved").length})</h2>${group("approved").map(row).join("") || `<p class="empty">None yet.</p>`}
+<h2>Could not be made (${group("failed").length})</h2>${group("failed").map(row).join("") || `<p class="empty">None.</p>`}
+</section>` });
+}
+
+export function flaggedPage({ posts, user, csrf, msg, isPublic, counts }) {
+  return layout({ title: "Flagged", nav: "archive", user, body: `<section class="panel">
+<h1>THE ARCHIVE: before it goes public</h1>${flash(msg)}
+<p>${Object.entries(BLOGS).map(([s, b]) => `${h(b.name)}: ${counts[s] ?? 0}`).join(" · ")}. The import flagged ${posts.length} ${posts.length === 1 ? "post" : "posts"} that
+match the secret patterns, the word daemons are taken for, or your personal list. Hide any you want kept out; the rest are shown as written.</p>
+<p>The archive is <b>${isPublic ? "public" : "visible only to you"}</b>.
+<form method="post" action="/flagged/public" class="inline">${csrfField(csrf)}<button name="public" value="${isPublic ? "0" : "1"}" class="${isPublic ? "" : "primary"}">${isPublic ? "Make it private again" : "I've been through them: make the archive public"}</button></form></p>
+${posts.map((p) => `<div class="vrow"><div><b>${h(p.title)}</b> <span class="hint">${h(BLOGS[p.blog].name)} · ${h(p.date.slice(0, 10))} · matched: ${h(p.flags)}</span>
+<a href="/archive/${h(p.blog)}/${h(p.slug)}/">read</a></div>
+<form method="post" action="/flagged/${p.id}" class="inline">${csrfField(csrf)}<button name="hidden" value="${p.hidden ? "0" : "1"}">${p.hidden ? "Show it" : "Hide it"}</button></form>${p.hidden ? ` <span class="pending">hidden</span>` : ""}</div>`).join("") || `<p class="empty">Nothing flagged.</p>`}
+</section>` });
+}
