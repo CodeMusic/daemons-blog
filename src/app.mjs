@@ -23,9 +23,10 @@ async function readForm(req, limit = 2 << 20) {
   return Object.fromEntries(new URLSearchParams(body));
 }
 
-export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons, log = () => {} }) {
+export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons, synOn = true, log = () => {} }) {
   const store = makeStore(db);
   const auth = makeAuth(db);
+  const synReady = () => synOn && checker.ok;   // off without a key: no reader is offered what cannot be made
   const archivePublic = () => setting(db, "archive_public", "0") === "1";
 
   const send = (res, status, body, type = "text/html; charset=utf-8", headers = {}) => {
@@ -106,7 +107,7 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
         if (!entry || (entry.state !== "published" && !user)) return notFound(res, user);
         const asker = readerId(req, res);
         return send(res, 200, V.entryPage({ entry, type: store.types.get(entry.type), notes: store.notes.of(entry.id), daemons, user,
-          versions: syn.of("entry", entry.id, { asker, user }), themes: store.themes.list(), synEnabled: checker.ok && entry.state === "published" }));
+          versions: syn.of("entry", entry.id, { asker, user }), themes: store.themes.list(), synEnabled: synReady() && entry.state === "published" }));
       }
       if (method === "GET" && path === "/feed.xml") {
         const items = store.entries.published({ limit: 30 }).map((e) => `<item><title>${h(e.title)}</title><link>${h(`${url.origin}/entry/${e.slug}/`)}</link>` +
@@ -126,7 +127,7 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
           const post = db.prepare("SELECT * FROM archive WHERE blog = ? AND slug = ?").get(m[1], m[2]);
           if (!post || (post.hidden && !user)) return notFound(res, user);
           const asker = readerId(req, res);
-          return send(res, 200, V.archivePost({ post, versions: syn.of("archive", post.id, { asker, user }), themes: store.themes.list(), user, synEnabled: checker.ok && !post.hidden }));
+          return send(res, 200, V.archivePost({ post, versions: syn.of("archive", post.id, { asker, user }), themes: store.themes.list(), user, synEnabled: synReady() && !post.hidden }));
         }
         return notFound(res, user);
       }
@@ -138,6 +139,7 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
         const targetKind = f.target === "archive" ? "archive" : "entry";
         const back = req.headers.referer && new URL(req.headers.referer, url).origin === url.origin ? new URL(req.headers.referer, url).pathname : "/";
         try {
+          if (!synReady()) throw new Error("SYNESTHESIA is resting just now.");
           if (targetKind === "archive" && !archiveOpen(Number(f.id), user)) throw new Error("There is nothing here to retell.");
           const { version } = syn.ask({ targetKind, targetId: Number(f.id), kind: f.kind, theme: f.theme ?? "", asker });
           if ((req.headers.accept ?? "").includes("application/json")) return send(res, 200, JSON.stringify({ id: version.id, state: version.state }), "application/json");
@@ -187,7 +189,7 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
         if (form.csrf !== session.csrf) return send(res, 403, V.messagePage({ title: "Refused", text: "That form was stale. Go back and try again.", user }));
       }
       const csrf = session.csrf, msg = url.searchParams.get("msg") ?? "";
-      const voiceReady = checker.ok && daemons.length > 0;
+      const voiceReady = synReady() && daemons.length > 0;
 
       if (method === "POST" && path === "/api/preview") return send(res, 200, md(form.body_md ?? ""));
 
@@ -271,7 +273,7 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
           else { const a = db.prepare("SELECT blog, slug, title FROM archive WHERE id = ?").get(v.target_id); if (a) targets[k] = { title: a.title, href: `/archive/${a.blog}/${a.slug}/` }; }
         }
         const hl = makers ? await makers.health() : {};
-        const synStatus = !checker.ok ? "SYNESTHESIA is off: the secret patterns file is missing on this machine."
+        const synStatus = !synOn ? "SYNESTHESIA is off: it has no key file (BLOG_KEY_FILE)." : !checker.ok ? "SYNESTHESIA is off: the secret patterns file is missing on this machine."
           : `The mind ${hl.mind ? "answers" : "is not answering"} · the easel ${hl.easel ? "answers" : "is not answering"} · the music maker ${hl.music ? "answers" : "is not answering"}.`;
         return send(res, 200, A.versionsPage({ versions, targets, themes: store.themes.list(), user, csrf, msg, synStatus }));
       }

@@ -13,7 +13,7 @@ import { makeSynesthesia } from "../src/synesthesia.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
-async function boot() {
+async function boot(opts = {}) {
   const d = mkdtempSync(join(tmpdir(), "blog-http-")), f = join(d, "s.txt");
   writeFileSync(f, "## SECRETS §1\nzzz\n");
   const db = openDb(":memory:"), checker = makeChecker({ secretsFile: f });
@@ -21,7 +21,7 @@ async function boot() {
   store.entries.save({ title: "Published one", body_md: "Hello **there**", type: "psychology", state: "published" });
   store.entries.save({ title: "Secret draft", body_md: "x", type: "psychology" });
   const syn = makeSynesthesia({ db, checker, mediaDir: d, source: () => ({ title: "t", text: "t" }), makers: {} });
-  const app = makeApp({ db, publicDir: join(ROOT, "public"), mediaDir: d, checker, syn, makers: null, daemons: [] });
+  const app = makeApp({ db, publicDir: join(ROOT, "public"), mediaDir: d, checker, syn, makers: null, daemons: [], ...opts });
   const server = createServer(app);
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -112,5 +112,14 @@ test("the feed's links go to the address it was asked at; wrong passwords are sl
     const go = (password) => fetch(base + "/signin", { method: "POST", body: new URLSearchParams({ name: "author", password }), redirect: "manual" });
     for (let i = 0; i < 10; i++) assert.equal((await go("wrong")).status, 401);
     assert.equal((await go("a long password")).status, 429);
+  } finally { server.close(); }
+});
+
+test("without a key, no reader is offered SYNESTHESIA, and an ask is refused", async () => {
+  const { base, server } = await boot({ synOn: false });
+  try {
+    assert.doesNotMatch(await (await fetch(base + "/entry/published-one/")).text(), /Hear it/);
+    const r = await fetch(base + "/api/ask", { method: "POST", headers: { accept: "application/json" }, body: new URLSearchParams({ target: "entry", id: "1", kind: "song" }) });
+    assert.equal(r.status, 400);
   } finally { server.close(); }
 });

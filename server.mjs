@@ -26,8 +26,9 @@ const log = (s) => console.log(`${new Date().toISOString()} ${s}`);
 const db = openDb(join(DATA, "blog.db"));
 const checker = makeChecker({ secretsFile: env.BLOG_SECRETS ?? resolve(ROOT, "../DAEMONS/docs/private/secrets_patterns.txt"),
   personalFile: env.BLOG_PERSONAL ?? join(DATA, "personal_patterns.txt") });
+const key = readKey(env.BLOG_KEY_FILE), synOn = env.BLOG_SYN !== "0" && Boolean(key);
 const makers = makeMakers({ llm: env.BLOG_LLM, model: env.BLOG_MODEL, comfy: env.BLOG_COMFY, door: env.BLOG_DOOR,
-  key: readKey(env.BLOG_KEY_FILE) });
+  key });
 const store = makeStore(db);
 const source = (kind, id) => {
   if (kind === "entry") { const e = store.entries.get(id); return e && e.state === "published" ? { title: e.title, text: e.body_md } : null; }
@@ -36,10 +37,10 @@ const source = (kind, id) => {
 };
 const syn = makeSynesthesia({ db, checker, makers, mediaDir: MEDIA, source, log });
 const daemons = loadDaemons(join(DATA, "daemons.json"));
-const handle = makeApp({ db, publicDir: join(ROOT, "public"), mediaDir: MEDIA, checker, syn, makers, daemons, log });
+const handle = makeApp({ db, publicDir: join(ROOT, "public"), mediaDir: MEDIA, checker, syn, makers, daemons, synOn, log });
 
 const port = Number(env.PORT ?? 4785), host = env.HOST ?? "0.0.0.0";
 createServer(handle).listen(port, host, () => {
   log(`THE BLOG on http://${host}:${port} (data ${DATA}; ${daemons.length} daemons; secrets ${checker.ok ? "loaded" : "MISSING: SYNESTHESIA off"})`);
-  if (env.BLOG_SYN !== "0") syn.start();
+  if (synOn) syn.start();
 });

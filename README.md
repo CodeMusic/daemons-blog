@@ -2,7 +2,7 @@
 
 DAEMONS' blog, its own site: entries of types the author manages, in two voices (the author's and a daemon's), THE
 ARCHIVE of three earlier blogs in grey, and SYNESTHESIA, an entry asked for as a song, an image or a retelling. **Every
-word is DRAFT, and it is not public yet.** (DAEMONS is said DAY-mons.)
+word is DRAFT.** (DAEMONS is said DAY-mons.)
 
 Node 22.13 or later, and SQLite, which Node brings:
 
@@ -15,3 +15,5 @@ npm start      # http://localhost:4785
 The first password is set at `/setup`, from home only. Entries, the archive and anything made live in `data/`, never in
 git. SYNESTHESIA uses home machines only, and is off until it is given a key file; `server.mjs` lists every setting.
 [docs/DESIGN.md](docs/DESIGN.md) is the design.
+
+It runs on roverbyteseer as the login agent `ca.codemusic.daemons-blog` on port 4785 (`deploy/install-agent.sh`).
