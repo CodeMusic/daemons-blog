@@ -123,3 +123,23 @@ test("without a key, no reader is offered SYNESTHESIA, and an ask is refused", a
     assert.equal(r.status, 400);
   } finally { server.close(); }
 });
+
+test("the name on entries and the name that signs in are two things", async () => {
+  const { base, server } = await boot();
+  try {
+    const post = (path, body, cookie = "") => fetch(base + path, { method: "POST", headers: { cookie }, body: new URLSearchParams(body), redirect: "manual" });
+    const password = "a long password";
+    await post("/setup", { name: "Ada Lovelace", password });
+    const cookie = (await post("/signin", { name: "ada lovelace", password })).headers.get("set-cookie").split(";")[0];
+    assert.match(await (await fetch(base + "/entry/published-one/")).text(), /by the author/);
+    assert.equal((await fetch(base + "/names/", { redirect: "manual" })).status, 303);
+    const csrf = (await (await fetch(base + "/names/", { headers: { cookie } })).text()).match(/name="csrf" value="([a-f0-9]+)"/)[1];
+    assert.equal((await post("/names/", { csrf, login: " ", pen: "x" }, cookie)).status, 400);
+    assert.equal((await post("/names/", { csrf, login: "ada", pen: "Ada <Lovelace>" }, cookie)).status, 303);
+    assert.match(await (await fetch(base + "/entry/published-one/")).text(), /by Ada &lt;Lovelace&gt;/);
+    assert.equal((await fetch(base + "/write/", { headers: { cookie }, redirect: "manual" })).status, 200);   // still signed in
+    for (const name of ["ada", "Ada", "ada <lovelace>"]) assert.equal((await post("/signin", { name, password })).status, 303);
+    assert.equal((await post("/signin", { name: "ada lovelace", password })).status, 401);
+    assert.equal((await post("/signin", { name: "ada", password: "wrong" })).status, 401);
+  } finally { server.close(); }
+});

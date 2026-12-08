@@ -1,6 +1,7 @@
 // One author signs in. The first password is set at /setup, only from home (this machine, the private network or the
 // tailnet) and only while no one exists; scrypt hashes; a session cookie with its own CSRF token.
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { setting, setSetting } from "./db.mjs";
 
 export function hashPassword(pw) {
   const salt = randomBytes(16);
@@ -36,6 +37,8 @@ export function parseCookies(header) {
 
 const DAY = 24 * 3600 * 1000;
 
+// The sign-in name and the name on entries are two things (T-687, the user, 2026-12-07): users.name signs in, in any case,
+// and the setting pen_name is what a reader sees ("by the author" while it is empty). The pen name signs in too.
 export function makeAuth(db) {
   const auth = {
     hasUser: () => Boolean(db.prepare("SELECT 1 FROM users LIMIT 1").get()),
@@ -46,7 +49,9 @@ export function makeAuth(db) {
       db.prepare("INSERT INTO users (name, hash) VALUES (?, ?)").run(String(name).trim() || "author", hashPassword(pw));
     },
     signIn(name, pw) {
-      const u = db.prepare("SELECT * FROM users WHERE name = ?").get(String(name ?? "").trim());
+      const said = String(name ?? "").trim().toLowerCase();
+      const pen = setting(db, "pen_name", "").toLowerCase();
+      const u = db.prepare("SELECT * FROM users").all().find((x) => x.name.toLowerCase() === said || (pen && pen === said));
       if (!u || !verifyPassword(pw, u.hash)) return null;
       const token = randomBytes(24).toString("hex"), csrf = randomBytes(16).toString("hex");
       db.prepare("DELETE FROM sessions WHERE expires < ?").run(Date.now());
@@ -62,6 +67,14 @@ export function makeAuth(db) {
     signOut(req) {
       const token = parseCookies(req.headers.cookie).blog_session;
       if (token) db.prepare("DELETE FROM sessions WHERE token = ?").run(token);
+    },
+    rename(old, login, pen) {
+      login = String(login ?? "").trim(); pen = String(pen ?? "").trim();
+      if (!login) throw new Error("A name to sign in with, please.");
+      if (login.length > 80 || pen.length > 80) throw new Error("At most eighty characters.");
+      db.prepare("UPDATE users SET name = ? WHERE name = ?").run(login, old);
+      db.prepare("UPDATE sessions SET name = ? WHERE name = ?").run(login, old);
+      setSetting(db, "pen_name", pen);
     },
     changePassword(name, pw) {
       if (String(pw).length < 10) throw new Error("At least ten characters.");

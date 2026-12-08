@@ -10,9 +10,20 @@ export function signinPage({ setup = false, error = "" }) {
 <h1>${setup ? "Set the author's password" : "Sign in"}</h1>${flash(error, "bad")}
 ${setup ? `<p class="hint">Only from home, and only once. At least ten characters.</p>` : ""}
 <form method="post" action="${setup ? "/setup" : "/signin"}" class="stack">
-<label>Name <input name="name" autocomplete="username" value="author" required></label>
+<label>Name <input name="name" autocomplete="username" autocapitalize="off" value="${setup ? "author" : ""}" required></label>
 <label>Password <input name="password" type="password" autocomplete="${setup ? "new-password" : "current-password"}" required></label>
 <button>${setup ? "Set it" : "Sign in"}</button></form></section>` });
+}
+
+export function namesPage({ login, pen, user, csrf, msg, error }) {
+  return layout({ title: "Names", nav: "names", user, body: `<section class="panel narrow">
+<h1>NAMES</h1>${flash(msg)}${flash(error, "bad")}
+<form method="post" action="/names/" class="stack">${csrfField(csrf)}
+<label>Name on your entries <input name="pen" value="${h(pen)}" maxlength="80"></label>
+<p class="hint">What readers see. Empty, it says "by the author".</p>
+<label>Name you sign in with <input name="login" value="${h(login)}" maxlength="80" autocomplete="username" autocapitalize="off" required></label>
+<p class="hint">Capitals don't matter, and the name on your entries signs in too. Your password stays the same.</p>
+<button>Save</button></form></section>` });
 }
 
 export function writeList({ entries, types, daemons, user, csrf, msg }) {

@@ -27,6 +27,7 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
   const store = makeStore(db);
   const auth = makeAuth(db);
   const synReady = () => synOn && checker.ok;   // off without a key: no reader is offered what cannot be made
+  V.setPen(setting(db, "pen_name", ""));
   const archivePublic = () => setting(db, "archive_public", "0") === "1";
 
   const send = (res, status, body, type = "text/html; charset=utf-8", headers = {}) => {
@@ -180,7 +181,7 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
       if (path === "/signout") { auth.signOut(req); return redirect(res, "/", { "set-cookie": "blog_session=; Path=/; Max-Age=0" }); }
 
       // everything below is the author's
-      const mine = ["/write", "/types", "/themes", "/versions", "/flagged", "/notes", "/api/preview"];
+      const mine = ["/write", "/types", "/themes", "/versions", "/flagged", "/names", "/notes", "/api/preview"];
       if (!mine.some((p) => path === p || path.startsWith(p + "/"))) return notFound(res, user);
       if (!user) return redirect(res, "/signin");
       let form = {};
@@ -190,6 +191,17 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
       }
       const csrf = session.csrf, msg = url.searchParams.get("msg") ?? "";
       const voiceReady = synReady() && daemons.length > 0;
+
+      if (path === "/names" || path === "/names/") {
+        if (method === "POST") {
+          try { auth.rename(user, form.login, form.pen); } catch (e) {
+            return send(res, 400, A.namesPage({ login: form.login ?? "", pen: form.pen ?? "", user, csrf, error: e.message }));
+          }
+          V.setPen(setting(db, "pen_name", ""));
+          return redirect(res, "/names/?msg=Saved.");
+        }
+        return send(res, 200, A.namesPage({ login: user, pen: setting(db, "pen_name", ""), user, csrf, msg }));
+      }
 
       if (method === "POST" && path === "/api/preview") return send(res, 200, md(form.body_md ?? ""));
 

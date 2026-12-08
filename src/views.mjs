@@ -12,14 +12,18 @@ export const BLOGS = {
 
 const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString("en-CA", { year: "numeric", month: "long", day: "numeric", timeZone: "America/Toronto" }) : "");
 
+// the name on the author's entries: "the author" until they give one on /names/
+let pen = "";
+export const setPen = (name) => { pen = name || ""; };
+
 export function voiceName(voice, daemons) {
-  if (!voice || voice === "author") return "the author";
+  if (!voice || voice === "author") return pen || "the author";
   const n = Number(String(voice).replace(/^daemon:/, ""));
   return daemons.find((d) => d.number === n)?.name ?? "a daemon";
 }
 const voiceLabel = (voice, daemons) => voice && voice !== "author"
   ? `<span class="voice daemon">in the voice of <b>${h(voiceName(voice, daemons))}</b></span>`
-  : `<span class="voice author">by the author</span>`;
+  : `<span class="voice author">by ${h(pen || "the author")}</span>`;
 
 export function layout({ title, body, past = false, user = null, nav = "", description = "" }) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -34,7 +38,7 @@ ${description ? `<meta name="description" content="${h(description)}">` : ""}
   <nav class="nav">
     <a href="/" ${nav === "home" ? 'aria-current="page"' : ""}>NEW</a>
     <a href="/archive/" ${nav === "archive" ? 'aria-current="page"' : ""}>ARCHIVE</a>
-    ${user ? `<a href="/write/" ${nav === "write" ? 'aria-current="page"' : ""}>WRITE</a><a href="/types/" ${nav === "types" ? 'aria-current="page"' : ""}>TYPES</a><a href="/versions/" ${nav === "versions" ? 'aria-current="page"' : ""}>VERSIONS</a>` : ""}
+    ${user ? `<a href="/write/" ${nav === "write" ? 'aria-current="page"' : ""}>WRITE</a><a href="/types/" ${nav === "types" ? 'aria-current="page"' : ""}>TYPES</a><a href="/versions/" ${nav === "versions" ? 'aria-current="page"' : ""}>VERSIONS</a><a href="/names/" ${nav === "names" ? 'aria-current="page"' : ""}>NAMES</a>` : ""}
   </nav>
 </div></header>
 <main class="wrap">${body}</main>
