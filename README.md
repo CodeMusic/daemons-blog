@@ -12,6 +12,9 @@ npm test
 npm start      # http://localhost:4785
 ```
 
+It is public at https://blog.daemons.codemusic.ca. Reading needs no sign-in, THE ARCHIVE included; signing in is for
+writing. `/names/` sets the name readers see on entries and the one that signs in.
+
 The first password is set at `/setup`, from home only. Entries, the archive and anything made live in `data/`, never in
 git. SYNESTHESIA uses home machines only, and is off until it is given a key file; `server.mjs` lists every setting.
 [docs/DESIGN.md](docs/DESIGN.md) is the design.
