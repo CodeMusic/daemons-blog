@@ -1,6 +1,6 @@
 // The author's pages: sign in, WRITE, TYPES, VERSIONS, FLAGGED. DRAFT.
 import { escapeHtml as h, excerpt } from "./markdown.mjs";
-import { layout, voiceName, BLOGS } from "./views.mjs";
+import { layout, player, voiceName, BLOGS } from "./views.mjs";
 
 const csrfField = (csrf) => `<input type="hidden" name="csrf" value="${h(csrf)}">`;
 const flash = (msg, kind = "ok") => (msg ? `<p class="flash ${kind}">${h(msg)}</p>` : "");
@@ -15,7 +15,7 @@ ${setup ? `<p class="hint">Only from home, and only once. At least ten character
 <button>${setup ? "Set it" : "Sign in"}</button></form></section>` });
 }
 
-export function namesPage({ login, pen, user, csrf, msg, error }) {
+export function namesPage({ login, pen, user, csrf, msg, error, keys = [], daemons = [], made = "" }) {
   return layout({ title: "Names", nav: "names", user, body: `<section class="panel narrow">
 <h1>NAMES</h1>${flash(msg)}${flash(error, "bad")}
 <form method="post" action="/names/" class="stack">${csrfField(csrf)}
@@ -23,7 +23,17 @@ export function namesPage({ login, pen, user, csrf, msg, error }) {
 <p class="hint">What readers see. Empty, it says "by the author".</p>
 <label>Name you sign in with <input name="login" value="${h(login)}" maxlength="80" autocomplete="username" autocapitalize="off" required></label>
 <p class="hint">Capitals don't matter, and the name on your entries signs in too. Your password stays the same.</p>
-<button>Save</button></form></section>` });
+<button>Save</button></form></section>
+<section class="panel narrow"><h2>The daemons' keys</h2>
+<p class="hint">A writer's key leaves drafts, signed by its daemon. A reader's key brings recordings. Neither can publish, and both work from home only.</p>
+${made ? `<div class="confirm"><p>Copy it now. It is not shown again.</p><p><code class="key">${h(made)}</code></p></div>` : ""}
+${keys.map((k) => `<div class="vrow"><div><b>${h(k.kind === "writer" ? `writer: ${voiceName(k.voice, daemons)}` : "reader")}</b>
+<span class="hint">${h(k.label ? `${k.label} · ` : "")}made ${h(k.created.slice(0, 10))} · ${k.used ? `last used ${h(k.used.slice(0, 10))}` : "never used"}</span></div>
+<form method="post" action="/keys/${k.id}/revoke" class="inline">${csrfField(csrf)}<button>Revoke</button></form></div>`).join("") || `<p class="empty">No keys yet.</p>`}
+<form method="post" action="/keys/new" class="stack">${csrfField(csrf)}
+<label>Signs as <select name="voice">${daemons.map((d) => `<option value="daemon:${d.number}">${h(d.name)}</option>`).join("")}</select></label>
+<label>Note to yourself <input name="label" maxlength="80"></label>
+<div class="row"><button name="kind" value="writer">Make a writer's key</button><button name="kind" value="reader">Make a reader's key</button></div></form></section>` });
 }
 
 export function writeList({ entries, types, daemons, user, csrf, msg }) {
@@ -37,13 +47,19 @@ ${entries.map((e) => { const t = types.find((x) => x.slug === e.type); return `<
 </tbody></table></section>` });
 }
 
-export function editor({ entry, types, daemons, notes, user, csrf, msg, error, voiceReady }) {
+/** What came with a daemon's draft: its ticket, and where each claim can be followed. */
+const pieceBox = (piece, daemons) => !piece ? "" : `<div class="piece"><h2>From ${h(voiceName(piece.voice, daemons))}${piece.ticket ? ` <span class="hint">${h(piece.ticket)}</span>` : ""}</h2>
+<ol class="sources">${piece.sources.map((s) => `<li>${s.url ? `<a href="${h(s.url)}" rel="noopener noreferrer" target="_blank">${h(s.title)}</a>` : h(s.title)}${s.note ? ` <span class="hint">${h(s.note)}</span>` : ""}</li>`).join("")}</ol>
+<p class="hint">Its sources, for you only. ${piece.theirs ? "You have saved this draft, so it is yours: the daemon can no longer change it." : "Until you save it, the daemon can still change it."}</p></div>`;
+
+export function editor({ entry, types, daemons, notes, user, csrf, msg, error, voiceReady, piece = null, reading = null, warn = null, action = "" }) {
   const e = entry ?? { title: "", body_md: "", type: types[0]?.slug, voice: "author", state: "draft" };
   const voiceOpts = `<option value="author" ${e.voice === "author" ? "selected" : ""}>The author</option>` +
     daemons.map((d) => `<option value="daemon:${d.number}" ${e.voice === `daemon:${d.number}` ? "selected" : ""}>${h(d.name)} (${h(d.types.join("/"))})</option>`).join("");
-  return layout({ title: entry ? `Edit: ${entry.title}` : "New entry", nav: "write", user, body: `<section class="panel">
-<p class="crumb"><a href="/write/">WRITE</a></p><h1>${entry ? "Edit" : "New entry"}</h1>${flash(msg)}${flash(error, "bad")}
-<form method="post" action="/write/${entry ? entry.id : "new"}" class="stack editor">${csrfField(csrf)}
+  return layout({ title: entry?.id ? `Edit: ${entry.title}` : "New entry", nav: "write", user, body: `<section class="panel">
+<p class="crumb"><a href="/write/">WRITE</a></p><h1>${entry?.id ? "Edit" : "New entry"}</h1>${flash(msg)}${flash(error, "bad")}${warn ? flash(`Not published. The check found: ${warn.join(", ")}. Change the words, or publish anyway below.`, "bad") : ""}
+<form method="post" action="/write/${entry?.id ?? "new"}" class="stack editor">${csrfField(csrf)}
+${reading ? `<input type="hidden" name="reading" value="${reading.id}">` : ""}
 <label>Title <input name="title" value="${h(e.title)}" required></label>
 <div class="row">
 <label>Type <select name="type">${types.map((t) => `<option value="${h(t.slug)}" ${t.slug === e.type ? "selected" : ""}>${h(t.name)}</option>`).join("")}</select></label>
@@ -54,9 +70,15 @@ export function editor({ entry, types, daemons, notes, user, csrf, msg, error, v
 <div class="split"><label>Markdown <textarea name="body_md" id="body" rows="22">${h(e.body_md)}</textarea></label>
 <div><div class="label">Preview</div><div class="prose preview" id="preview"></div></div></div>
 <div class="row"><button name="action" value="draft">Save draft</button><button name="action" value="publish" class="primary">Publish</button>
+${warn ? `<button name="anyway" value="${h(action)}">Publish anyway</button>` : ""}
 ${entry?.state === "published" ? `<button name="action" value="unpublish">Unpublish</button>` : ""}
-${entry ? `<a href="/entry/${h(entry.slug)}/">view</a>` : ""}</div></form>
-${entry ? `<h2>In the margin</h2><p class="hint">A daemon's short note beside this entry. Drafted in its voice, kept as a draft until you approve it.</p>
+${entry?.id ? `<a href="/entry/${h(entry.slug)}/">view</a>` : ""}</div></form>
+${entry?.id ? pieceBox(piece, daemons) : ""}
+${reading ? `<div class="piece"><h2>The reading</h2>${player(reading, entry, daemons, { user })}
+<form method="post" action="/write/${entry.id}/reading" class="inline">${csrfField(csrf)}<input type="hidden" name="reading" value="${reading.id}">
+${reading.state !== "approved" ? `<button name="action" value="approve">Approve the reading</button>` : ""}<button name="action" value="remove">Remove it</button></form>
+<p class="hint">Publishing approves it too. If you change the words, it is hidden until they are read again.</p></div>` : ""}
+${entry?.id ? `<h2>In the margin</h2><p class="hint">A daemon's short note beside this entry. Drafted in its voice, kept as a draft until you approve it.</p>
 ${(notes ?? []).map((n) => `<div class="note-row"><b>${h(voiceName(n.voice, daemons))}</b> <span class="pending">${h(n.state)}</span><p>${h(excerpt(n.body_md, 400))}</p>
 <form method="post" action="/notes/${n.id}" class="inline">${csrfField(csrf)}${n.state !== "published" ? `<button name="action" value="approve">Approve</button>` : `<button name="action" value="hide">Hide</button>`}<button name="action" value="delete">Delete</button></form></div>`).join("")}
 <form method="post" action="/write/${entry.id}/note" class="stack">${csrfField(csrf)}

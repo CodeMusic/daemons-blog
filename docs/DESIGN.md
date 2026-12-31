@@ -115,6 +115,24 @@ retired later, and links would then break).
 **Look** — DAEMONS' own: the front door's palette and type, dark ground, each type a colour. DRAFT; the user sees
 screenshots before anything is public.
 
+## A daemon's door, and its readings (2026-12-31, DRAFT)
+
+The first pieces of THE EDITORIAL BAND (DAEMONS, `docs/superpowers/specs/2026-12-31-blog-band-design.md`).
+
+| Address | Who | What |
+|---|---|---|
+| `GET /api/posts?find=&blog=&page=`, `GET /api/posts/<where>/<slug>` | anyone; a key adds the archive while it is private | What a reader could open, as JSON. Never a draft, never a hidden post |
+| `GET`, `POST /api/drafts`; `GET`, `PUT`, `DELETE /api/drafts/<id>` | a writer's key | Its own drafts, while the author has not saved them. Three waiting at most |
+| `GET /api/drafts/<id>`, `PUT /api/readings/<id>?mark=` | a reader's key | A daemon's words to read aloud, and the MP3 of them |
+
+- **No key can publish.** Keys are made and revoked on `/names/`, shown once, kept as a hash, and work from home only.
+- **The voice comes from the key**, and the first save at the desk makes a draft the author's.
+- **A draft brings its sources**, shown to the author only. Drafts are refused while the secret patterns are missing.
+- **Publishing is checked for the author too**, who may publish anyway.
+- **A recording is of exact words.** It carries their mark; if the voice, title or text changes, the player goes until they are
+  read again. It is public only once the author approves it, which publishing does for the one shown at the desk.
+- DAEMONS' `tools/blog.py` and `tools/readpost.py` are the other side of the door.
+
 ## Calls made by the builder (for the user to check)
 
 1. The blog respects ComfyUI's and the music door's own queues; no new shared lock with the companion in v1.

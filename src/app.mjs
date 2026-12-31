@@ -1,6 +1,7 @@
 // The handler: every route, public and the author's. Pages are rendered here from the store; files from public/ and
 // the media folder are served as they are.
 import { randomBytes } from "node:crypto";
+import { pipeline } from "node:stream";
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { extname, join, normalize, resolve } from "node:path";
 import { makeAuth, parseCookies, isHome } from "./auth.mjs";
@@ -10,6 +11,9 @@ import { makeStore } from "./store.mjs";
 import * as V from "./views.mjs";
 import * as A from "./adminviews.mjs";
 import { draftInVoice } from "./voice.mjs";
+import { makeApi } from "./api.mjs";
+import { makeKeys } from "./keys.mjs";
+import { makeReadings } from "./readings.mjs";
 
 const TYPES = { ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".png": "image/png",
   ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml",
@@ -29,6 +33,8 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
   const synReady = () => synOn && checker.ok;   // off without a key: no reader is offered what cannot be made
   V.setPen(setting(db, "pen_name", ""));
   const archivePublic = () => setting(db, "archive_public", "0") === "1";
+  const keys = makeKeys(db), readings = makeReadings({ db, mediaDir });
+  const api = makeApi({ db, store, checker, keys, readings, daemons, archivePublic, blogs: V.BLOGS });
 
   const send = (res, status, body, type = "text/html; charset=utf-8", headers = {}) => {
     res.writeHead(status, { "content-type": type, "x-content-type-options": "nosniff", "referrer-policy": "same-origin", ...headers });
@@ -37,11 +43,21 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
   const redirect = (res, to, headers = {}) => { res.writeHead(303, { location: to, ...headers }); res.end(); };
   const notFound = (res, user) => send(res, 404, V.messagePage({ title: "Not here", text: "There is no page at this address.", user }));
 
-  function serveFile(res, root, rel) {
+  function serveFile(req, res, root, rel, cache = "public, max-age=3600") {
     const base = resolve(root), p = normalize(join(base, rel));
     if (!p.startsWith(base + "/") || !existsSync(p) || !statSync(p).isFile()) return false;
-    res.writeHead(200, { "content-type": TYPES[extname(p).toLowerCase()] ?? "application/octet-stream", "cache-control": "public, max-age=3600" });
-    createReadStream(p).pipe(res);
+    const size = statSync(p).size, head = { "content-type": TYPES[extname(p).toLowerCase()] ?? "application/octet-stream", "cache-control": cache, "accept-ranges": "bytes" };
+    // a piece of a file, as a phone asks for sound: an iPhone plays nothing without it
+    const m = String(req.headers.range ?? "").match(/^bytes=(\d*)-(\d*)$/);
+    if (m && (m[1] || m[2])) {
+      const start = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2])), end = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+      if (start > end) { res.writeHead(416, { "content-range": `bytes */${size}` }); res.end(); return true; }
+      res.writeHead(206, { ...head, "content-range": `bytes ${start}-${end}/${size}`, "content-length": end - start + 1 });
+      pipeline(createReadStream(p, { start, end }), res, () => {});     // a listener who leaves closes the file
+      return true;
+    }
+    res.writeHead(200, { ...head, "content-length": size });
+    pipeline(createReadStream(p), res, () => {});
     return true;
   }
 
@@ -82,16 +98,24 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
     try {
       // files
       if (method === "GET" && (path.startsWith("/css/") || path.startsWith("/js/") || path.startsWith("/img/") || path === "/favicon.ico"))
-        return serveFile(res, publicDir, path) || notFound(res, user);
+        return serveFile(req, res, publicDir, path) || notFound(res, user);
       if (method === "GET" && path.startsWith("/media/")) {
+        if (/[^\x20-\x7e]/.test(path)) return notFound(res, user);       // the Mac's disk reads some letters as others
         const rel = normalize("/" + path.slice("/media/".length)).replace(/^\/+/, "").toLowerCase();   // one spelling: the Mac's disk takes any case
         if (rel.startsWith("archive/") && !archivePublic() && !user) return notFound(res, user);
         if (rel.startsWith("versions/")) {
           const v = db.prepare("SELECT * FROM versions WHERE file = ?").get(rel);
           if (!v || !reachable(v, user) || !syn.visible(v, { asker: parseCookies(req.headers.cookie).blog_reader, user })) return notFound(res, user);
         }
-        return serveFile(res, mediaDir, rel) || notFound(res, user);
+        if (rel.startsWith("readings/")) {      // heard by a reader only when approved, published, and still of these words
+          const r = readings.byFile(rel), e = r && store.entries.get(r.entry_id);
+          if (!e || (!user && (e.state !== "published" || readings.current(e)?.id !== r.id))) return notFound(res, user);
+          return serveFile(req, res, mediaDir, rel, "private, no-cache") || notFound(res, user);
+        }
+        return serveFile(req, res, mediaDir, rel) || notFound(res, user);
       }
+
+      if (path.startsWith("/api/") && await api(req, res, path, url)) return;
 
       // the reader's pages
       if (method === "GET" && path === "/") {
@@ -107,7 +131,7 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
         const entry = store.entries.bySlug(m[1]);
         if (!entry || (entry.state !== "published" && !user)) return notFound(res, user);
         const asker = readerId(req, res);
-        return send(res, 200, V.entryPage({ entry, type: store.types.get(entry.type), notes: store.notes.of(entry.id), daemons, user,
+        return send(res, 200, V.entryPage({ entry, type: store.types.get(entry.type), notes: store.notes.of(entry.id), daemons, user, reading: readings.current(entry, { waiting: Boolean(user) }),
           versions: syn.of("entry", entry.id, { asker, user }), themes: store.themes.list(), synEnabled: synReady() && entry.state === "published" }));
       }
       if (method === "GET" && path === "/feed.xml") {
@@ -181,7 +205,7 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
       if (path === "/signout") { auth.signOut(req); return redirect(res, "/", { "set-cookie": "blog_session=; Path=/; Max-Age=0" }); }
 
       // everything below is the author's
-      const mine = ["/write", "/types", "/themes", "/versions", "/flagged", "/names", "/notes", "/api/preview"];
+      const mine = ["/write", "/types", "/themes", "/versions", "/flagged", "/names", "/keys", "/notes", "/api/preview"];
       if (!mine.some((p) => path === p || path.startsWith(p + "/"))) return notFound(res, user);
       if (!user) return redirect(res, "/signin");
       let form = {};
@@ -195,13 +219,22 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
       if (path === "/names" || path === "/names/") {
         if (method === "POST") {
           try { auth.rename(user, form.login, form.pen); } catch (e) {
-            return send(res, 400, A.namesPage({ login: form.login ?? "", pen: form.pen ?? "", user, csrf, error: e.message }));
+            return send(res, 400, A.namesPage({ login: form.login ?? "", pen: form.pen ?? "", user, csrf, error: e.message, keys: keys.list(), daemons }));
           }
           V.setPen(setting(db, "pen_name", ""));
           return redirect(res, "/names/?msg=Saved.");
         }
-        return send(res, 200, A.namesPage({ login: user, pen: setting(db, "pen_name", ""), user, csrf, msg }));
+        return send(res, 200, A.namesPage({ login: user, pen: setting(db, "pen_name", ""), user, csrf, msg, keys: keys.list(), daemons }));
       }
+      if (method === "POST" && path === "/keys/new") {
+        const show = (extra) => A.namesPage({ login: user, pen: setting(db, "pen_name", ""), user, csrf, keys: keys.list(), daemons, ...extra });
+        try {
+          if (form.kind === "writer" && !daemons.some((d) => `daemon:${d.number}` === form.voice)) throw new Error("Pick the daemon this key signs as.");
+          const made = keys.make(form);
+          return send(res, 200, show({ made }), undefined, { "cache-control": "no-store" });   // shown this once, kept nowhere
+        } catch (e) { return send(res, 400, show({ error: e.message })); }
+      }
+      if (method === "POST" && (m = path.match(/^\/keys\/(\d+)\/revoke$/))) { keys.revoke(Number(m[1])); return redirect(res, "/names/?msg=Revoked."); }
 
       if (method === "POST" && path === "/api/preview") return send(res, 200, md(form.body_md ?? ""));
 
@@ -209,27 +242,50 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
         return send(res, 200, A.writeList({ entries: store.entries.all(), types: store.types.list(), daemons, user, csrf, msg }));
       if ((m = path.match(/^\/write\/(new|\d+)$/))) {
         const entry = m[1] === "new" ? null : store.entries.get(Number(m[1]));
-        if (m[1] !== "new" && !entry) return notFound(res, user);
+        const gone = m[1] !== "new" && !entry;
+        if (gone && method !== "POST") return notFound(res, user);
         const show = (extra) => send(res, extra.error ? 400 : 200, A.editor({ entry, types: store.types.list(), daemons, user, csrf, voiceReady,
-          notes: entry ? store.notes.of(entry.id, { all: true }) : [], ...extra }));
+          notes: entry ? store.notes.of(entry.id, { all: true }) : [],
+          piece: entry ? store.pieces.get(entry.id) : null, reading: entry ? readings.current(entry, { waiting: true }) : null, ...extra }));
         if (method === "GET") return show({ msg });
         const fields = { id: entry?.id ?? null, title: form.title, body_md: form.body_md ?? "", type: form.type, voice: form.voice || "author" };
-        if (form.action === "voice") {
+        if (gone) return show({ entry: { ...fields, id: null, state: "draft" }, error: "That entry was taken back or deleted while you had it open. Your words are here: save to keep them as a new entry." });
+        const action = form.anyway || form.action;
+        if (action === "voice") {
           const d = daemons.find((x) => `daemon:${x.number}` === fields.voice);
           if (!d) return show({ entry: { ...(entry ?? {}), ...fields, state: entry?.state ?? "draft" }, error: "Pick a daemon as the voice first." });
           try { fields.body_md = await draftInVoice(makers, checker, d, { prompt: form.prompt, entry: { title: fields.title, body_md: fields.body_md } }); }
           catch (e) { return show({ entry: { ...(entry ?? {}), ...fields, state: entry?.state ?? "draft" }, error: e.message }); }
           if (!fields.title) fields.title = `${d.name}, ${new Date().toISOString().slice(0, 10)}`;
           const id = store.entries.save({ ...fields, state: entry?.state ?? "draft" });
+          store.pieces.claim(id);
           return redirect(res, `/write/${id}?msg=${encodeURIComponent(`${d.name} drafted it. Read it and edit before publishing.`)}`);
         }
-        const state = form.action === "publish" ? "published" : form.action === "unpublish" ? "draft" : (entry?.state === "published" ? "published" : "draft");
+        const state = action === "publish" ? "published" : action === "unpublish" ? "draft" : (entry?.state === "published" ? "published" : "draft");
+        if (state === "published" && !form.anyway) {     // the author may go ahead: it is their blog
+          const hits = checker.check(`${fields.title}\n${fields.body_md}`);
+          if (!checker.ok) hits.push("nothing for the secrets, whose patterns are missing on this machine");
+          if (hits.length) return show({ entry: { ...(entry ?? {}), ...fields, state: entry?.state ?? "draft" }, warn: hits, action: action || "draft" });
+        }
         try {
           const id = store.entries.save({ ...fields, state });
+          store.pieces.claim(id);
+          if (action === "publish" && form.reading) readings.approve(store.entries.get(id), form.reading);   // the one the author could hear
           return redirect(res, `/write/${id}?msg=${encodeURIComponent(state === "published" ? "Published." : "Saved.")}`);
         } catch (e) { return show({ entry: entry ? { ...entry, ...fields } : { ...fields, state: "draft" }, error: e.message }); }
       }
-      if (method === "POST" && (m = path.match(/^\/write\/(\d+)\/delete$/))) { store.entries.remove(Number(m[1])); return redirect(res, "/write/?msg=Deleted."); }
+      if (method === "POST" && (m = path.match(/^\/write\/(\d+)\/delete$/))) {
+        const id = Number(m[1]);
+        readings.removeAll(id);
+        for (const v of db.prepare("SELECT id FROM versions WHERE target_kind = 'entry' AND target_id = ?").all(id)) syn.remove(v.id);   // its files too
+        store.entries.remove(id);
+        return redirect(res, "/write/?msg=Deleted."); }
+      if (method === "POST" && (m = path.match(/^\/write\/(\d+)\/reading$/))) {
+        const entry = store.entries.get(Number(m[1]));
+        if (!entry) return notFound(res, user);
+        const ok = form.action === "approve" ? readings.approve(entry, form.reading) : (readings.remove(entry.id, form.reading), true);
+        return redirect(res, `/write/${entry.id}?msg=${encodeURIComponent(!ok ? "The words have changed since that reading." : form.action === "approve" ? "The reading is approved." : "The reading is removed.")}`);
+      }
       if (method === "POST" && (m = path.match(/^\/write\/(\d+)\/note$/))) {
         const entry = store.entries.get(Number(m[1]));
         if (!entry) return notFound(res, user);
@@ -240,6 +296,7 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
           try { body = await draftInVoice(makers, checker, d, { note: true, entry }); }
           catch (e) { return redirect(res, `/write/${entry.id}?msg=${encodeURIComponent(e.message)}`); }
         }
+        store.pieces.claim(entry.id);      // the author has written here: the daemon can no longer take it back
         try { store.notes.add(entry.id, form.voice, body); } catch (e) { return redirect(res, `/write/${entry.id}?msg=${encodeURIComponent(e.message)}`); }
         return redirect(res, `/write/${entry.id}?msg=${encodeURIComponent("A margin note is drafted. Approve it to show it.")}`);
       }

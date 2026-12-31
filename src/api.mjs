@@ -1,0 +1,185 @@
+// What a program may ask of the blog. Reading: any post a reader could open, as JSON. The door: a daemon leaves a draft
+// with its sources, changes or withdraws it while nobody has saved it, and never publishes. The reader's side: the words
+// to be read aloud, and their recording.
+import { decodeEntities } from "./archive.mjs";
+import { clean, excerpt } from "./markdown.mjs";
+import { isMp3, markOf } from "./readings.mjs";
+import { voiceName } from "./views.mjs";
+
+export const PAGE = 50;
+export const MAX_WAITING = 3;            // a daemon's drafts waiting for the author, at most
+const LIMITS = { title: 200, body: 40_000, sources: 20, audio: 40 << 20 };
+
+class Refused extends Error { constructor(status, message) { super(message); this.status = status; } }
+const refuse = (status, message) => { throw new Refused(status, message); };
+
+/** An archive post's HTML as plain paragraphs. */
+export function plainText(html) {
+  return decodeEntities(clean(html).replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div|li|h[1-6]|blockquote|figure|tr)>/gi, "\n\n").replace(/<[^>]+>/g, ""))
+    .replace(/[ \t]+/g, " ").replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+const words = (html) => decodeEntities(String(html).replace(/<[^>]+>/g, " ")).toLowerCase();
+
+function cleanSources(list) {
+  if (!Array.isArray(list) || !list.length) refuse(400, "A draft needs its sources: a list of {title, url}.");
+  if (list.length > LIMITS.sources) refuse(400, `At most ${LIMITS.sources} sources.`);
+  return list.map((s) => {
+    const title = String(s?.title ?? "").trim().slice(0, 300), url = String(s?.url ?? "").trim(), note = String(s?.note ?? "").trim().slice(0, 500);
+    if (!title) refuse(400, "Each source needs a title.");
+    if (url && !/^https?:\/\/[^\s"<>]+$/i.test(url)) refuse(400, "A source's address starts with http:// or https://.");
+    return { title, url, note };
+  });
+}
+
+async function readBytes(req, limit) {
+  const chunks = []; let n = 0;
+  for await (const c of req) { n += c.length; if (n > limit) refuse(413, "Too large."); chunks.push(c); }
+  return Buffer.concat(chunks);
+}
+async function readJson(req) {
+  const text = (await readBytes(req, 1 << 20)).toString("utf8");
+  let v; try { v = JSON.parse(text); } catch { refuse(400, "That is not JSON."); }
+  return v && typeof v === "object" && !Array.isArray(v) ? v : refuse(400, "That is not a JSON object.");
+}
+
+export function makeApi({ db, store, checker, keys, readings, daemons, archivePublic, blogs }) {
+  const { entries, pieces } = store;
+  const by = (voice) => voiceName(voice, daemons);
+
+  function draftFields(f) {
+    if (f.state !== undefined && f.state !== "draft") refuse(400, "The door takes drafts only. The author publishes.");
+    const title = String(f.title ?? "").trim(), body_md = String(f.body_md ?? "").trim(), ticket = String(f.ticket ?? "").trim();
+    if (!title || title.length > LIMITS.title) refuse(400, `A draft needs a title of at most ${LIMITS.title} characters.`);
+    if (!body_md || body_md.length > LIMITS.body) refuse(400, `A draft needs words, at most ${LIMITS.body} characters.`);
+    if (ticket && !/^[A-Z]-\d+$/.test(ticket)) refuse(400, "A ticket looks like T-123.");
+    const type = String(f.type ?? "daemon");
+    if (!store.types.get(type)) refuse(400, `There is no type "${type.slice(0, 40)}".`);
+    const sources = cleanSources(f.sources);
+    if (!checker.ok) refuse(503, "The secret patterns are missing on this machine, so no draft is taken.");
+    const hits = checker.check([title, body_md, JSON.stringify(sources)].join("\n"));
+    if (hits.length) refuse(422, `The draft matched: ${hits.join(", ")}.`);
+    return { title, body_md, type, ticket, sources };
+  }
+
+  const stateOf = (e, p) => (e.state === "published" ? "published" : p.theirs || e.published ? "with the author" : "waiting");
+  const brief = (p) => {
+    const e = entries.get(p.entry_id);
+    return { id: e.id, title: e.state === "published" ? e.title : p.title, by: by(p.voice),     // the daemon's own title, not the author's unpublished one
+      state: stateOf(e, p), ticket: p.ticket, written: p.written,
+      ...(e.state === "published" ? { path: `/entry/${e.slug}/` } : {}) };
+  };
+  /** A writer's own piece, still its to change. */
+  function mine(key, id) {
+    const p = pieces.get(id), e = p && entries.get(id);
+    if (!p || p.voice !== key.voice) refuse(404, "You have no draft of that number.");
+    if (stateOf(e, p) !== "waiting") refuse(409, "That draft is the author's now.");
+    return { p, e };
+  }
+  /** What may be read aloud: a daemon's words that came by the door, or that anyone can already read. */
+  function aloud(id) {
+    const e = entries.get(id);
+    if (!e || !/^daemon:\d+$/.test(e.voice) || (e.state !== "published" && !pieces.get(id))) refuse(404, "There is nothing of that number to read aloud.");
+    return e;
+  }
+
+  async function route(req, path, url) {
+    const method = req.method;
+    let m;
+
+    if (method === "GET" && (path === "/api/posts" || (m = path.match(/^\/api\/posts\/([a-z-]+)\/([a-z0-9-]+)$/)))) {
+      const key = keys.of(req);
+      if (key === false) refuse(401, "That key opens nothing here.");
+      const past = archivePublic() || Boolean(key);
+      if (m) {
+        const [, where, slug] = m;
+        if (where === "blog") {
+          const e = entries.bySlug(slug);
+          if (!e || e.state !== "published") refuse(404, "There is no such post.");
+          return { where, id: e.id, slug, title: e.title, date: e.published, by: by(e.voice), path: `/entry/${slug}/`, text: e.body_md, mark: markOf(e) };
+        }
+        const a = past && db.prepare("SELECT * FROM archive WHERE blog = ? AND slug = ? AND hidden = 0").get(where, slug);
+        if (!a) refuse(404, "There is no such post.");
+        return { where, slug, title: a.title, date: a.date, by: "the author", path: `/archive/${where}/${slug}/`, first: a.url, text: plainText(a.html) };
+      }
+      const where = url.searchParams.get("blog") ?? "", find = (url.searchParams.get("find") ?? "").trim().toLowerCase().slice(0, 100);
+      if (where && where !== "blog" && !blogs[where]) refuse(400, `There is no blog of that name: blog, ${Object.keys(blogs).join(", ")}.`);
+      const found = [];
+      if (!where || where === "blog") for (const e of entries.published({ limit: 10_000 }))
+        if (!find || `${e.title}\n${e.body_md}`.toLowerCase().includes(find)) found.push({ where: "blog", slug: e.slug, title: e.title, date: e.published, by: by(e.voice), path: `/entry/${e.slug}/`, src: e.body_md });
+      if (past && where !== "blog") for (const a of db.prepare("SELECT blog, slug, title, date, html FROM archive WHERE hidden = 0 AND (? = '' OR blog = ?)").all(where, where))
+        if (!find || words(`${a.title}\n${a.html}`).includes(find)) found.push({ where: a.blog, slug: a.slug, title: a.title, date: a.date, by: "the author", path: `/archive/${a.blog}/${a.slug}/`, src: a.html });
+      found.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+      const page = Math.min(1000, Math.max(1, Math.floor(Number(url.searchParams.get("page"))) || 1)), from = (page - 1) * PAGE;
+      return { total: found.length, page, more: found.length > from + PAGE, posts: found.slice(from, from + PAGE).map(({ src, ...p }) => ({ ...p, excerpt: excerpt(src, 160) })) };
+    }
+
+    if (path === "/api/drafts" || path.startsWith("/api/drafts/") || path.startsWith("/api/readings/")) {
+      const key = keys.of(req);
+      if (!key) refuse(401, "This needs a daemon's key, from home.");
+      const writer = () => (key.kind === "writer" ? key : refuse(403, "That takes a writer's key."));
+      const reader = () => (key.kind === "reader" ? key : refuse(403, "That takes a reader's key."));
+
+      if (path === "/api/drafts" && method === "GET") return { drafts: pieces.list(key.kind === "writer" ? key.voice : null)
+        .filter((p) => key.kind === "writer" || /^daemon:\d+$/.test(entries.get(p.entry_id).voice)).map(brief) };
+      if (path === "/api/drafts" && method === "POST") {
+        writer();
+        const f = draftFields(await readJson(req));
+        if (pieces.list(key.voice).filter((p) => brief(p).state === "waiting").length >= MAX_WAITING)
+          refuse(429, `${MAX_WAITING} of your drafts are waiting for the author already.`);
+        const id = store.tx(() => {
+          const n = entries.save({ title: f.title, body_md: f.body_md, type: f.type, voice: key.voice, state: "draft" });
+          pieces.set(n, { voice: key.voice, title: f.title, ticket: f.ticket, sources: f.sources, body_md: f.body_md });
+          return n;
+        });
+        return { status: 201, ...brief(pieces.get(id)), mark: markOf(entries.get(id)) };
+      }
+      if ((m = path.match(/^\/api\/drafts\/(\d{1,9})$/))) {
+        const id = Number(m[1]);
+        if (method === "GET") {
+          const e = key.kind === "writer" ? mine(key, id).e : aloud(id), p = pieces.get(id);
+          return { ...(p ? brief(p) : { id, title: e.title, by: by(e.voice), state: e.state }), voice: e.voice, title: e.title, type: e.type, text: e.body_md, sources: p?.sources ?? [], mark: markOf(e) };
+        }
+        if (method === "PUT") {
+          writer(); mine(key, id);
+          const f = draftFields(await readJson(req));
+          const { p } = mine(key, id);        // again: the author may have saved it while this was arriving
+          store.tx(() => {
+            entries.save({ id, title: f.title, body_md: f.body_md, type: f.type, voice: key.voice, state: "draft" });
+            pieces.set(id, { voice: key.voice, title: f.title, ticket: f.ticket || p.ticket, sources: f.sources, body_md: f.body_md });
+          });
+          return { ...brief(pieces.get(id)), mark: markOf(entries.get(id)) };
+        }
+        if (method === "DELETE") { writer(); mine(key, id); readings.removeAll(id); entries.remove(id); return { id, state: "withdrawn" }; }
+      }
+      if (method === "PUT" && (m = path.match(/^\/api\/readings\/(\d{1,9})$/))) {
+        reader();
+        const id = Number(m[1]), mark = url.searchParams.get("mark") ?? "";
+        const same = () => { const e = aloud(id); return markOf(e) === mark ? e : refuse(409, "The words have changed since this was read. Read them again."); };
+        same();
+        const bytes = await readBytes(req, LIMITS.audio);
+        if (!isMp3(bytes)) refuse(415, "A recording is an MP3.");
+        const r = readings.add(same(), bytes, url.searchParams.get("seconds"));
+        return { status: 201, id: r.id, entry: id, state: r.state, seconds: r.seconds };
+      }
+      refuse(405, "The door does not do that.");
+    }
+    return null;
+  }
+
+  /** Answers when the address is one of these; false otherwise. */
+  return async function api(req, res, path, url) {
+    let out, status = 200;
+    try {
+      out = await route(req, path, url);
+      if (!out) return false;
+      if (out.status) ({ status, ...out } = out);
+    } catch (e) {
+      if (!(e instanceof Refused)) throw e;
+      status = e.status; out = { error: e.message };
+    }
+    res.writeHead(status, { "content-type": "application/json; charset=utf-8", "x-content-type-options": "nosniff", "cache-control": "no-store",
+      ...(status === 413 ? { connection: "close" } : {}) });
+    res.end(JSON.stringify(out));
+    return true;
+  };
+}

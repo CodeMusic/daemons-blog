@@ -1,5 +1,5 @@
 // What the blog keeps: types, themes, entries, a daemon's margin notes. Plain functions over the database.
-import { now, UNCATEGORISED } from "./db.mjs";
+import { now, setSetting, setting, UNCATEGORISED } from "./db.mjs";
 
 export function slugify(text) {
   const s = String(text).normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase()
@@ -68,6 +68,8 @@ export function makeStore(db) {
     remove(slug) { db.prepare("DELETE FROM themes WHERE slug = ?").run(slug); },
   };
 
+  // An entry's number is never given twice, so a page left open on a deleted one can never save over another.
+  const lastEntry = () => Math.max(Number(setting(db, "last_entry", 0)), db.prepare("SELECT MAX(id) AS m FROM entries").get().m ?? 0);
   const entries = {
     get: (id) => db.prepare("SELECT * FROM entries WHERE id = ?").get(id),
     bySlug: (slug) => db.prepare("SELECT * FROM entries WHERE slug = ?").get(slug),
@@ -93,12 +95,14 @@ export function makeStore(db) {
       }
       let slug = slugify(title2), n = 2;
       while (entries.bySlug(slug)) slug = `${slugify(title2)}-${n++}`;
-      const r = db.prepare("INSERT INTO entries (slug, title, body_md, type, voice, state, created, published, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-        .run(slug, title2, body_md, type, voice, state, t, state === "published" ? t : null, t);
+      const r = db.prepare("INSERT INTO entries (id, slug, title, body_md, type, voice, state, created, published, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(lastEntry() + 1, slug, title2, body_md, type, voice, state, t, state === "published" ? t : null, t);
       return Number(r.lastInsertRowid);
     },
     remove(id) {
+      setSetting(db, "last_entry", lastEntry());
       db.prepare("DELETE FROM notes WHERE entry_id = ?").run(id);
+      db.prepare("DELETE FROM pieces WHERE entry_id = ?").run(id);
       db.prepare("DELETE FROM versions WHERE target_kind = 'entry' AND target_id = ?").run(id);
       db.prepare("DELETE FROM entries WHERE id = ?").run(id);
     },
@@ -116,5 +120,22 @@ export function makeStore(db) {
     remove(id) { db.prepare("DELETE FROM notes WHERE id = ?").run(id); },
   };
 
-  return { db, types, themes, entries, notes };
+  // What came by the door: an entry's ticket, its sources and the daemon's last words. `theirs` once the author has saved it.
+  const piece = (p) => (p ? { ...p, theirs: Boolean(p.theirs), sources: JSON.parse(p.sources) } : null);
+  const pieces = {
+    get: (id) => piece(db.prepare("SELECT * FROM pieces WHERE entry_id = ?").get(id)),
+    list: (voice = null) => db.prepare("SELECT * FROM pieces WHERE ? IS NULL OR voice = ? ORDER BY entry_id DESC").all(voice, voice).map(piece),
+    set(id, { voice, title, ticket, sources, body_md }) {
+      db.prepare("INSERT INTO pieces (entry_id, voice, title, ticket, sources, body_md, written) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(entry_id) DO UPDATE SET " +
+        "title = excluded.title, ticket = excluded.ticket, sources = excluded.sources, body_md = excluded.body_md, written = excluded.written").run(id, voice, title, ticket, JSON.stringify(sources), body_md, now());
+    },
+    claim(id) { db.prepare("UPDATE pieces SET theirs = 1 WHERE entry_id = ?").run(id); },
+  };
+
+  function tx(f) {
+    db.exec("BEGIN");
+    try { const out = f(); db.exec("COMMIT"); return out; } catch (e) { db.exec("ROLLBACK"); throw e; }
+  }
+
+  return { db, types, themes, entries, notes, pieces, tx };
 }

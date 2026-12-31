@@ -103,7 +103,16 @@ export function synesthesiaBar({ target, id, versions, themes, enabled }) {
   <div class="versions">${versions.map((v) => versionBlock(v, themes)).join("")}</div></section>`;
 }
 
-export function entryPage({ entry, type, notes, versions, themes, daemons, user, synEnabled }) {
+/** The player at the top of a post: its author, reading it. */
+export function player(reading, entry, daemons, { user = null } = {}) {
+  if (!reading) return "";
+  const s = reading.seconds, long = s ? ` · ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "";
+  return `<figure class="reading"><figcaption>Read by <b>${h(voiceName(entry.voice, daemons))}</b><span class="hint">${long}</span>
+  ${user && reading.state !== "approved" ? `<span class="pending">DRAFT · only you can hear this</span>` : ""}</figcaption>
+  <audio controls preload="none" src="/media/${h(reading.file)}"></audio></figure>`;
+}
+
+export function entryPage({ entry, type, notes, versions, themes, daemons, user, synEnabled, reading = null }) {
   const aside = notes.length ? `<aside class="margin">${notes.map((n) => `<div class="note"><div class="who">${h(voiceName(n.voice, daemons))} <span>in the margin</span></div>${md(n.body_md)}</div>`).join("")}</aside>` : "";
   return layout({ title: entry.title, user, description: excerpt(entry.body_md, 160), body: `
 <article class="entry ${notes.length ? "with-margin" : ""}" style="--c:${h(type?.colour ?? "#888")}">
@@ -111,6 +120,7 @@ export function entryPage({ entry, type, notes, versions, themes, daemons, user,
   ${entry.state !== "published" ? `<span class="pending">DRAFT · not published</span>` : ""}
   ${user ? `<a class="edit" href="/write/${entry.id}">edit</a>` : ""}</div>
   <h1>${h(entry.title)}</h1></header>
+  ${player(reading, entry, daemons, { user })}
   <div class="body-and-margin"><div class="prose">${md(entry.body_md)}</div>${aside}</div>
 </article>
 ${synesthesiaBar({ target: "entry", id: entry.id, versions, themes, enabled: synEnabled })}` });
