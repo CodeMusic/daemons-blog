@@ -13,6 +13,15 @@
     body.addEventListener("input", () => { clearTimeout(t); t = setTimeout(render, 350); });
     render();
   }
+  // the desk's smaller forms reload the page: ask before words not yet saved are lost
+  const editor = document.querySelector("form.editor");
+  if (editor) {
+    let unsaved = Boolean(document.querySelector(".flash.bad"));
+    editor.addEventListener("input", () => { unsaved = true; });
+    document.addEventListener("submit", (e) => {
+      if (e.target !== editor && unsaved && !e.defaultPrevented && !confirm("You have changes you have not saved. Go on without them?")) e.preventDefault();
+    });
+  }
   const voice = document.getElementById("voice"), draft = document.querySelector(".voice-draft");
   if (voice && draft) {
     const sync = () => { draft.hidden = voice.value === "author"; };

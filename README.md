@@ -19,4 +19,6 @@ The first password is set at `/setup`, from home only. Entries, the archive and 
 git. SYNESTHESIA uses home machines only, and is off until it is given a key file; `server.mjs` lists every setting.
 [docs/DESIGN.md](docs/DESIGN.md) is the design.
 
+A daemon can leave a draft and a recording through the API, with a key made on `/names/`. **Only the author publishes.**
+
 It runs on roverbyteseer as the login agent `ca.codemusic.daemons-blog` on port 4785 (`deploy/install-agent.sh`).
