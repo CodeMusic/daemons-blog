@@ -206,6 +206,14 @@ run("a post is whole with words, check, cover and reading; without them the user
   assert.equal((await fetch(`${base}/media/${file}`)).status, 404);
 });
 
+run("a changed draft keeps its type unless it names another", async ({ call, W, R }) => {
+  const { id } = await call("POST", "/api/drafts", W, draft());
+  const put = async (type) => (await call("PUT", `/api/drafts/${id}`, W, draft({ type, body_md: `As ${type}.` }))).status;
+  assert.deepEqual([await put(""), (await call("GET", `/api/drafts/${id}`, R)).type], [200, "comp-sci"]);
+  assert.deepEqual([await put("psychology"), (await call("GET", `/api/drafts/${id}`, R)).type], [200, "psychology"]);
+  assert.equal(await put("daemon"), 400);
+});
+
 run("a cover painted at home: a busy easel is said, a secret is never sent to it, and its maker can look", async ({ call, W, R, mind, asked }) => {
   const { id } = await call("POST", "/api/drafts", W, draft()), at = `/api/covers/${id}`;
   assert.equal((await call("GET", at, R)).status, 404);
