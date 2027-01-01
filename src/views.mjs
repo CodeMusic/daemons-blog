@@ -38,7 +38,7 @@ ${description ? `<meta name="description" content="${h(description)}">` : ""}
   <nav class="nav">
     <a href="/" ${nav === "home" ? 'aria-current="page"' : ""}>NEW</a>
     <a href="/archive/" ${nav === "archive" ? 'aria-current="page"' : ""}>ARCHIVE</a>
-    ${user ? `<a href="/write/" ${nav === "write" ? 'aria-current="page"' : ""}>WRITE</a><a href="/types/" ${nav === "types" ? 'aria-current="page"' : ""}>TYPES</a><a href="/versions/" ${nav === "versions" ? 'aria-current="page"' : ""}>VERSIONS</a><a href="/names/" ${nav === "names" ? 'aria-current="page"' : ""}>NAMES</a>` : ""}
+    ${user ? `<a href="/desk/" ${nav === "desk" ? 'aria-current="page"' : ""}>DESK</a><a href="/write/" ${nav === "write" ? 'aria-current="page"' : ""}>WRITE</a><a href="/types/" ${nav === "types" ? 'aria-current="page"' : ""}>TYPES</a><a href="/versions/" ${nav === "versions" ? 'aria-current="page"' : ""}>VERSIONS</a><a href="/names/" ${nav === "names" ? 'aria-current="page"' : ""}>NAMES</a>` : ""}
   </nav>
 </div></header>
 <main class="wrap">${body}</main>
@@ -51,28 +51,30 @@ ${description ? `<meta name="description" content="${h(description)}">` : ""}
 
 const typeChip = (t) => t ? `<a class="chip" href="/type/${h(t.slug)}/" style="--c:${h(t.colour)}">${h(t.name)}</a>` : "";
 
-function card(e, types, daemons) {
+const coverImg = (c, cls) => (c ? `<img class="${cls}" src="/media/${h(c.file)}" alt="${h(c.alt)}">` : "");
+
+function card(e, types, daemons, covers = null) {
   const t = types.find((x) => x.slug === e.type);
-  return `<article class="card" style="--c:${h(t?.colour ?? "#888")}">
+  return `<article class="card" style="--c:${h(t?.colour ?? "#888")}">${coverImg(covers?.current(e), "card-cover")}
   <div class="meta">${typeChip(t)} ${voiceLabel(e.voice, daemons)} <time>${h(fmtDate(e.published))}</time></div>
   <h2><a href="/entry/${h(e.slug)}/">${h(e.title)}</a></h2>
   <p>${h(excerpt(e.body_md))}</p></article>`;
 }
 
-export function homePage({ entries, types, daemons, user, archiveCount }) {
+export function homePage({ entries, types, daemons, user, archiveCount, covers }) {
   const chips = types.filter((t) => !t.builtin || entries.some((e) => e.type === t.slug)).map(typeChip).join(" ");
   return layout({ title: "", nav: "home", user, description: "Entries in two voices: the author's and a daemon's.", body: `
 <section class="hero"><h1>THE BLOG</h1>
 <p class="lede">Entries in two voices: the author's, and a daemon's. Any of them can be heard as a song, seen as an image,
 or told again as another kind of story.${archiveCount ? ` The <a href="/archive/">archive</a> keeps ${archiveCount} posts from fifteen years, in grey.` : ""}</p>
 <div class="chips">${chips}</div></section>
-<section class="cards">${entries.length ? entries.map((e) => card(e, types, daemons)).join("") : `<p class="empty">Nothing published yet.</p>`}</section>` });
+<section class="cards">${entries.length ? entries.map((e) => card(e, types, daemons, covers)).join("") : `<p class="empty">Nothing published yet.</p>`}</section>` });
 }
 
-export function typePage({ type, entries, types, daemons, user }) {
+export function typePage({ type, entries, types, daemons, user, covers }) {
   return layout({ title: type.name, user, body: `
 <section class="hero small" style="--c:${h(type.colour)}"><h1><span class="swatch"></span>${h(type.name)}</h1><p class="lede">${h(type.blurb)}</p></section>
-<section class="cards">${entries.length ? entries.map((e) => card(e, types, daemons)).join("") : `<p class="empty">Nothing here yet.</p>`}</section>` });
+<section class="cards">${entries.length ? entries.map((e) => card(e, types, daemons, covers)).join("") : `<p class="empty">Nothing here yet.</p>`}</section>` });
 }
 
 function versionBlock(v, themes) {
@@ -112,7 +114,7 @@ export function player(reading, entry, daemons, { user = null } = {}) {
   <audio controls preload="none" src="/media/${h(reading.file)}"></audio></figure>`;
 }
 
-export function entryPage({ entry, type, notes, versions, themes, daemons, user, synEnabled, reading = null }) {
+export function entryPage({ entry, type, notes, versions, themes, daemons, user, synEnabled, reading = null, cover = null, after = "" }) {
   const aside = notes.length ? `<aside class="margin">${notes.map((n) => `<div class="note"><div class="who">${h(voiceName(n.voice, daemons))} <span>in the margin</span></div>${md(n.body_md)}</div>`).join("")}</aside>` : "";
   return layout({ title: entry.title, user, description: excerpt(entry.body_md, 160), body: `
 <article class="entry ${notes.length ? "with-margin" : ""}" style="--c:${h(type?.colour ?? "#888")}">
@@ -120,10 +122,11 @@ export function entryPage({ entry, type, notes, versions, themes, daemons, user,
   ${entry.state !== "published" ? `<span class="pending">DRAFT · not published</span>` : ""}
   ${user ? `<a class="edit" href="/write/${entry.id}">edit</a>` : ""}</div>
   <h1>${h(entry.title)}</h1></header>
+  ${cover ? `<figure class="cover">${coverImg(cover, "")}${user && cover.state !== "approved" ? `<figcaption><span class="pending">DRAFT · only you can see this</span></figcaption>` : ""}</figure>` : ""}
   ${player(reading, entry, daemons, { user })}
   <div class="body-and-margin"><div class="prose">${md(entry.body_md)}</div>${aside}</div>
 </article>
-${synesthesiaBar({ target: "entry", id: entry.id, versions, themes, enabled: synEnabled })}` });
+${synesthesiaBar({ target: "entry", id: entry.id, versions, themes, enabled: synEnabled })}${after}` });
 }
 
 export function archiveIndex({ counts, user }) {

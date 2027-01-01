@@ -27,16 +27,19 @@
     const sync = () => { draft.hidden = voice.value === "author"; };
     voice.addEventListener("change", sync); sync();
   }
+  const chat = document.querySelector(".chat");
+  if (chat) chat.scrollTop = chat.scrollHeight;      // the newest turn
   // a reading being made: look again until it is ready, then reload to show it
-  const making = [...document.querySelectorAll(".making[data-version]")];
+  const making = [...document.querySelectorAll(".making[data-version], .making[data-look]")];
   if (making.length) {
+    const every = making.some((el) => el.dataset.look) ? 2500 : 8000;
     const look = async () => {
       for (const el of making) {
-        const r = await fetch(`/api/version/${el.dataset.version}`);
+        const r = await fetch(el.dataset.look ?? `/api/version/${el.dataset.version}`);
         if (r.ok && !["queued", "making"].includes((await r.json()).state)) return location.reload();
       }
-      setTimeout(look, 8000);
+      setTimeout(look, every);
     };
-    setTimeout(look, 8000);
+    setTimeout(look, every);
   }
 })();

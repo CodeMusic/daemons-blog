@@ -40,7 +40,7 @@ async function boot({ secrets = true } = {}) {
   }
   return { base, dir, db, store, keys, server, W, O, R, call, desk };
 }
-const draft = (more = {}) => ({ title: "Correct, and Open", body_md: "A man stood in a doorway.", type: "daemon", ticket: "T-284",
+const draft = (more = {}) => ({ title: "Correct, and Open", body_md: "A man stood in a doorway.", type: "comp-sci", ticket: "T-284",
   sources: [{ title: "The changelog", url: "https://example.org/changelog" }], ...more });
 const run = (name, f, opts) => test(name, async () => { const b = await boot(opts); try { await f(b); } finally { b.server.close(); } });
 
@@ -154,7 +154,7 @@ run("a reading: brought by the reader, heard by the author, public with the post
   assert.equal((await fetch(base + src)).status, 404);
   assert.equal((await d.get(src)).status, 200);
   const f = { title: "Correct, and Open", body_md: "A man stood in a doorway.\r\n", type: "daemon", voice: "daemon:399" };    // as a browser sends it
-  assert.equal((await d.post(`/write/${id}`, { ...f, action: "publish", reading })).status, 303);
+  assert.equal((await d.post(`/write/${id}`, { ...f, anyway: "publish", reading })).status, 303);
   const post = async () => (await fetch(`${base}/entry/correct-and-open/`)).text();
   assert.match(await post(), /Read by <b>LANGMUSAI/);
   assert.doesNotMatch(await post(), /example\.org/);                                      // the sources are the author's
@@ -227,7 +227,7 @@ run("removing a second take leaves the approved one; a file with an odd letter i
   const bring = () => call("PUT", `/api/readings/${id}?mark=${mark}`, R, MP3);
   const shown = async () => (await (await d.get(`/write/${id}`)).text()).match(/name="reading" value="(\d+)"/)[1];
   await bring();
-  await d.post(`/write/${id}`, { ...draft(), sources: "", voice: "daemon:399", action: "publish", reading: await shown() });
+  await d.post(`/write/${id}`, { ...draft(), sources: "", voice: "daemon:399", anyway: "publish", reading: await shown() });
   await bring();
   await d.post(`/write/${id}/reading`, { action: "remove", reading: await shown() });
   const page = await (await fetch(`${base}/entry/correct-and-open/`)).text();

@@ -151,3 +151,26 @@ form.inline { display: inline; }
 code.key { overflow-wrap: anywhere; user-select: all; }
 .split label { align-content: start; }          /* a long preview no longer pushes the Markdown down the page */
 .vrow + form.stack { margin-top: 26px; }
+
+/* THE DESK, covers and letters */
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.desk-two { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 0 44px; }
+@media (max-width: 860px) { .desk-two { grid-template-columns: minmax(0, 1fr); } }
+.desk .row input[name="note"], .desk .row input[name="title"] { flex: 1 1 180px; min-width: 0; }
+.marks { display: flex; flex-wrap: wrap; gap: 6px 14px; font-family: var(--mono); font-size: 12px; color: var(--faint); }
+.mark.has { color: var(--emerald); }
+.said { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+.chat { display: grid; gap: 14px; margin-bottom: 14px; max-height: 560px; overflow-y: auto; }
+.turn { padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.turn.mine { border-color: transparent; background: none; }
+.turn .who, .letter .who { font-family: var(--mono); font-size: 11px; letter-spacing: .12em; color: var(--gold); margin-bottom: 4px; }
+.turn.mine .who { color: var(--dim); }
+.turn .prose { font-size: 16px; } .turn .prose > :first-child { margin-top: 0; } .turn .prose > :last-child { margin-bottom: 0; }
+.turn .confirm { margin: 12px 0 0; }
+.cover { margin: 0 0 26px; max-width: 720px; } .cover img { width: 100%; max-height: 460px; object-fit: cover; border-radius: 10px; display: block; }
+.card-cover { width: calc(100% + 40px); margin: -18px -20px 14px; height: 170px; object-fit: cover; border-radius: 7px 7px 0 0; display: block; }
+.letters { max-width: 720px; margin-top: 40px; } .letters h3 { font-family: var(--mono); letter-spacing: .14em; }
+.letter { border-top: 1px solid var(--line); padding: 16px 0; } .letter .answer { margin: 12px 0 0 18px; padding-left: 14px; border-left: 2px solid var(--gold); font-family: var(--serif); }
+.finding { padding: 10px 0; border-top: 1px solid var(--line); } .finding p { margin: 6px 0; overflow-wrap: anywhere; } .finding .was { color: var(--dim); }
+.piece .made-image { display: block; width: auto; max-width: 100%; max-height: 420px; border-radius: 8px; }
+.desk .vrow .row input[name="note"] { flex-basis: 100%; }
