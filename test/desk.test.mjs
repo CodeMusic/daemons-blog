@@ -21,14 +21,14 @@ const MP3 = Buffer.concat([Buffer.from("ID3"), Buffer.alloc(4000, 1)]);
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(400, 2)]);
 const PASSWORD = "a long password";
 
-async function boot({ says = "Let us.", secrets = true } = {}) {
+async function boot({ says = "Let us.", secrets = true, ...on } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "blog-desk-")), f = join(dir, "s.txt");
   if (secrets) writeFileSync(f, "## SECRETS §1\nzzsecretzz\n");
   const db = openDb(":memory:"), checker = makeChecker({ secretsFile: f }), store = makeStore(db), keys = makeKeys(db), asked = [];
   const mind = { says };
   const makers = { paint: async (prompt) => { asked.push({ prompt }); if (mind.easel) throw new Error(mind.easel); return PNG; }, chat: async (system, user) => { asked.push({ system, user }); if (mind.says instanceof Error) throw mind.says; return mind.says; }, health: async () => ({}) };
   const syn = makeSynesthesia({ db, checker, mediaDir: dir, source: () => null, makers: {} });
-  const server = createServer(makeApp({ db, publicDir: join(ROOT, "public"), mediaDir: dir, checker, syn, makers, daemons: DAEMONS }));
+  const server = createServer(makeApp({ db, publicDir: join(ROOT, "public"), mediaDir: dir, checker, syn, makers, daemons: DAEMONS, ...on }));
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${server.address().port}`;
   const W = keys.make({ kind: "writer", voice: "daemon:399" }), G = keys.make({ kind: "writer", voice: "daemon:7" }), R = keys.make({ kind: "reader" });
@@ -312,6 +312,16 @@ run("with the patterns missing, nothing that could reach a ticket is taken", asy
   assert.equal((await me.post("/desk/card/9", {})).status, 503);
   assert.deepEqual((await call("GET", "/api/desk", W)).requests, []);
 }, { secrets: false });
+
+run("with SYNESTHESIA off for readers, the author still has the home model", async ({ me, asked }) => {
+  await me.post("/desk/say", { text: "Hello" });
+  await settle(() => asked.length);
+  assert.match(await me.page("/versions/"), /BLOG_SYN is 0/);
+}, { synOn: false, homeOn: true });
+
+run("with no key at all, nobody can answer", async ({ me, asked }) => {
+  assert.equal((await me.post("/desk/say", { text: "Hello" })).status, 503); assert.equal(asked.length, 0);
+}, { synOn: false });
 
 run("three letters a day, and a thrown-away cookie does not buy many more", async (b) => {
   const { me, post } = b, e = await published(b);

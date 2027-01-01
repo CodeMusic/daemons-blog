@@ -32,7 +32,7 @@ async function readForm(req, limit = 2 << 20) {
   return Object.fromEntries(new URLSearchParams(body));
 }
 
-export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons, synOn = true, log = () => {}, clock = undefined }) {
+export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons, synOn = true, homeOn = synOn, log = () => {}, clock = undefined }) {
   const store = makeStore(db);
   const auth = makeAuth(db);
   const synReady = () => synOn && checker.ok;   // off without a key: no reader is offered what cannot be made
@@ -255,7 +255,7 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
         if (form.csrf !== session.csrf) return send(res, 403, V.messagePage({ title: "Refused", text: "That form was stale. Go back and try again.", user }));
       }
       const csrf = session.csrf, msg = url.searchParams.get("msg") ?? "";
-      const voiceReady = synReady() && daemons.length > 0;
+      const voiceReady = homeOn && checker.ok && daemons.length > 0;   // the author's own, whether or not readers have SYNESTHESIA
 
       if (path === "/desk" || path.startsWith("/desk/")) {
         const house = daemonOf(houseVoice(db)), chatReady = Boolean(voiceReady && house && makers);
@@ -502,7 +502,7 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
           else { const a = db.prepare("SELECT blog, slug, title FROM archive WHERE id = ?").get(v.target_id); if (a) targets[k] = { title: a.title, href: `/archive/${a.blog}/${a.slug}/` }; }
         }
         const hl = makers ? await makers.health() : {};
-        const synStatus = !synOn ? "SYNESTHESIA is off: it has no key file (BLOG_KEY_FILE)." : !checker.ok ? "SYNESTHESIA is off: the secret patterns file is missing on this machine."
+        const synStatus = !homeOn ? "SYNESTHESIA is off: it has no key file (BLOG_KEY_FILE)." : !synOn ? "SYNESTHESIA is off: BLOG_SYN is 0. Covers and drafts are on." : !checker.ok ? "SYNESTHESIA is off: the secret patterns file is missing on this machine."
           : `The mind ${hl.mind ? "answers" : "is not answering"} · the easel ${hl.easel ? "answers" : "is not answering"} · the music maker ${hl.music ? "answers" : "is not answering"}.`;
         return send(res, 200, A.versionsPage({ versions, targets, themes: store.themes.list(), user, csrf, msg, synStatus }));
       }
