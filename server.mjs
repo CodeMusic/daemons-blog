@@ -26,7 +26,7 @@ const log = (s) => console.log(`${new Date().toISOString()} ${s}`);
 const db = openDb(join(DATA, "blog.db"));
 const checker = makeChecker({ secretsFile: env.BLOG_SECRETS ?? resolve(ROOT, "../DAEMONS/docs/private/secrets_patterns.txt"),
   personalFile: env.BLOG_PERSONAL ?? join(DATA, "personal_patterns.txt") });
-const key = readKey(env.BLOG_KEY_FILE), synOn = env.BLOG_SYN !== "0" && Boolean(key);
+const key = readKey(env.BLOG_KEY_FILE), homeOn = Boolean(key), synOn = env.BLOG_SYN !== "0" && homeOn;
 const makers = makeMakers({ llm: env.BLOG_LLM, model: env.BLOG_MODEL, comfy: env.BLOG_COMFY, door: env.BLOG_DOOR,
   key });
 const store = makeStore(db);
@@ -37,10 +37,12 @@ const source = (kind, id) => {
 };
 const syn = makeSynesthesia({ db, checker, makers, mediaDir: MEDIA, source, log });
 const daemons = loadDaemons(join(DATA, "daemons.json"));
-const handle = makeApp({ db, publicDir: join(ROOT, "public"), mediaDir: MEDIA, checker, syn, makers, daemons, synOn, log });
+const handle = makeApp({ db, publicDir: join(ROOT, "public"), mediaDir: MEDIA, checker, syn, makers, daemons, synOn, homeOn, log });
 
 const port = Number(env.PORT ?? 4785), host = env.HOST ?? "0.0.0.0";
 createServer(handle).listen(port, host, () => {
   log(`THE BLOG on http://${host}:${port} (data ${DATA}; ${daemons.length} daemons; secrets ${checker.ok ? "loaded" : "MISSING: SYNESTHESIA off"})`);
-  if (synOn) { syn.start(); handle.coverer.start(); }      // covers are made on the same home machines, so they need the same key
+  log(homeOn ? `the home machines are on: covers and drafts; SYNESTHESIA ${synOn ? "on" : "off"}` : "no key file (BLOG_KEY_FILE): no covers, no drafts, no SYNESTHESIA");
+  if (synOn) syn.start();
+  if (homeOn) handle.coverer.start();      // covers need the key, and not SYNESTHESIA, which readers see
 });
