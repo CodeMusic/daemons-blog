@@ -60,6 +60,7 @@ run("a request: made by a button, seen by a key from home, filed once, and out o
   assert.equal((await me.post("/desk/ask", { kind: "type" })).status, 400);
   assert.equal((await me.post("/desk/ask", { kind: "type", type: "no-such" })).status, 400);
   assert.equal((await me.post("/desk/ask", { kind: "subject", words: "about zzsecretzz" })).status, 422);       // it would be a public ticket
+  assert.equal((await me.post("/desk/ideas/new", { title: "zzsecretzz" })).status, 422);                         // a title is offered in one
   await me.post("/desk/ask", { kind: "subject", words: "The game, <b>in general</b>", type: "psychology" });
   await me.post("/desk/ask", { kind: "type", type: "field-note" });
   const d = await call("GET", "/api/desk", W);
@@ -206,6 +207,14 @@ run("a post is whole with words, check, cover and reading; without them the user
   assert.equal((await fetch(`${base}/media/${file}`)).status, 404);
 });
 
+run("a changed draft keeps its type unless it names another", async ({ call, W, R }) => {
+  const { id } = await call("POST", "/api/drafts", W, draft());
+  const put = async (type) => (await call("PUT", `/api/drafts/${id}`, W, draft({ type, body_md: `As ${type}.` }))).status;
+  assert.deepEqual([await put(""), (await call("GET", `/api/drafts/${id}`, R)).type], [200, "comp-sci"]);
+  assert.deepEqual([await put("psychology"), (await call("GET", `/api/drafts/${id}`, R)).type], [200, "psychology"]);
+  assert.equal(await put("daemon"), 400);
+});
+
 run("a cover painted at home: a busy easel is said, a secret is never sent to it, and its maker can look", async ({ call, W, R, mind, asked }) => {
   const { id } = await call("POST", "/api/drafts", W, draft()), at = `/api/covers/${id}`;
   assert.equal((await call("GET", at, R)).status, 404);
@@ -281,6 +290,29 @@ run("a letter that touches a secret is held, and the user may still put it up", 
   assert.match(await read(), /zzsecretzz/);
 });
 
+run("a letter that is up changes only by words that pass, and never by a model's", async (b) => {
+  const { base, me, post, mind, asked } = b, e = await published(b), read = async () => (await fetch(`${base}/entry/${e.slug}/`)).text();
+  await me.post("/desk/letters/open", { open: "1" });
+  await post("/api/letter", { id: e.id, text: "Is it open?" });
+  const at = `/desk/letters/${letterId(await me.page("/desk/"))}`;
+  await me.post(at, { action: "up", answer: "It is." });
+  assert.doesNotMatch(await me.page("/desk/"), /for an answer/);
+  mind.says = "Words nobody has read.";
+  assert.match(await me.message(at, { action: "draft" }), /Take it down first/); assert.equal(asked.length, 0);
+  assert.match(await me.message(at, { action: "up", answer: "It is zzsecretzz." }), /Not saved, and what is up has not changed/);
+  assert.match(await read(), /It is\./); assert.doesNotMatch(await read(), /zzsecretzz|nobody has read/);
+  await me.post(at, { action: "up", answer: "It is, still." });
+  assert.match(await read(), /It is, still/);
+});
+
+run("with the patterns missing, nothing that could reach a ticket is taken", async ({ me, call, W, db }) => {
+  assert.equal((await me.post("/desk/ask", { kind: "subject", words: "The game" })).status, 503);
+  assert.equal((await me.post("/desk/ideas/new", { title: "An idea" })).status, 503);
+  db.prepare("INSERT INTO chat (id, who, text, card, state, created) VALUES (9, 'daemon:399', 'x', ?, 'done', '2027-01-01')").run(JSON.stringify({ kind: "subject", type: "", words: "The game" }));
+  assert.equal((await me.post("/desk/card/9", {})).status, 503);
+  assert.deepEqual((await call("GET", "/api/desk", W)).requests, []);
+}, { secrets: false });
+
 run("three letters a day, and a thrown-away cookie does not buy many more", async (b) => {
   const { me, post } = b, e = await published(b);
   await me.post("/desk/letters/open", { open: "1" });
@@ -298,6 +330,10 @@ run("someone in trouble is the user's alone, and no daemon answers as the user",
   let page = await me.page("/desk/");
   assert.match(page, /someone in trouble/); assert.doesNotMatch(page, /Ask LANGMUSAI for an answer/);
   assert.match(await me.message(`/desk/letters/${letterId(page)}`, { action: "draft" }), /No daemon/);
+  assert.match(page, /Your answer/);
+  await me.post(`/desk/letters/${letterId(page)}`, { action: "up", answer: "I am glad you wrote." });
+  const shown = await (await fetch(`${b.base}/entry/${e.slug}/`)).text();
+  assert.match(shown, /I am glad you wrote/); assert.doesNotMatch(shown, /LANGMUSAI answers/);
   await me.post(`/desk/letters/${letterId(page)}`, { action: "remove" });
   await post("/api/letter", { id: own.id, text: "Nice post" });
   page = await me.page("/desk/");

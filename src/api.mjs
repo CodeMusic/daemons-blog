@@ -50,13 +50,13 @@ export function makeApi({ db, store, checker, keys, readings, daemons, archivePu
   const { entries, pieces } = store;
   const by = (voice) => voiceName(voice, daemons);
 
-  function draftFields(f, key) {
+  function draftFields(f, key, was = "") {          // was: the type a changed draft keeps when it names none
     if (f.state !== undefined && f.state !== "draft") refuse(400, "The door takes drafts only. The author publishes.");
     const title = String(f.title ?? "").trim(), body_md = String(f.body_md ?? "").trim(), ticket = String(f.ticket ?? "").trim();
     if (!title || title.length > LIMITS.title) refuse(400, `A draft needs a title of at most ${LIMITS.title} characters.`);
     if (!body_md || body_md.length > LIMITS.body) refuse(400, `A draft needs words, at most ${LIMITS.body} characters.`);
     if (ticket && !/^[A-Z]-\d+$/.test(ticket)) refuse(400, "A ticket looks like T-123.");
-    const house = key.voice === houseVoice(db), type = String(f.type || (house ? "" : GUEST_TYPE));
+    const house = key.voice === houseVoice(db), type = String(f.type || was || (house ? "" : GUEST_TYPE));
     const choices = () => store.types.list().filter((t) => !t.builtin && !(house && t.slug === GUEST_TYPE)).map((t) => t.slug).join(", ");
     if (house && (!type || type === GUEST_TYPE)) refuse(400, `File it by its subject: ${choices()}. That type is for guests.`);
     if (!store.types.get(type)) refuse(400, `There is no type "${type.slice(0, 40)}".`);
@@ -238,8 +238,8 @@ export function makeApi({ db, store, checker, keys, readings, daemons, archivePu
           return { ...(p ? brief(p) : { id, title: e.title, by: by(e.voice), state: e.state }), voice: e.voice, title: e.title, type: e.type, text: e.body_md, sources: p?.sources ?? [], mark: markOf(e), check: desk.checks.current(e)?.findings ?? null };
         }
         if (method === "PUT") {
-          writer(); mine(key, id);
-          const f = draftFields(await readJson(req), key);
+          writer();
+          const was = mine(key, id).e.type, f = draftFields(await readJson(req), key, was);
           const { p } = mine(key, id);        // again: the author may have saved it while this was arriving
           store.tx(() => {
             entries.save({ id, title: f.title, body_md: f.body_md, type: f.type, voice: key.voice, state: "draft" });
