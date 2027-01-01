@@ -38,7 +38,7 @@ export function makeMakers({ llm = "http://roverbyteseer:4000", model = "tiiny-3
       `Title: ${title}\n\n${text.slice(0, 6000)}`, 200);
   }
 
-  async function paint(prompt, seed = Math.floor(Math.random() * 2 ** 31)) {
+  async function paint(prompt, seed = Math.floor(Math.random() * 2 ** 31), { width = 768, height = 768 } = {}) {
     const q = await (await f(`${comfy}/queue`)).json();
     if (q.queue_running?.length || q.queue_pending?.length) throw new Error("BUSY");
     const graph = {
@@ -48,8 +48,8 @@ export function makeMakers({ llm = "http://roverbyteseer:4000", model = "tiiny-3
       "4": { class_type: "CLIPTextEncode", inputs: { text: prompt, clip: ["2", 0] } },
       "5": { class_type: "ConditioningZeroOut", inputs: { conditioning: ["4", 0] } },
       "6": { class_type: "CFGGuider", inputs: { model: ["1", 0], positive: ["4", 0], negative: ["5", 0], cfg: 1.0 } },
-      "9": { class_type: "EmptyFlux2LatentImage", inputs: { width: 768, height: 768, batch_size: 1 } },
-      "10": { class_type: "Flux2Scheduler", inputs: { steps: 4, width: 768, height: 768 } },
+      "9": { class_type: "EmptyFlux2LatentImage", inputs: { width, height, batch_size: 1 } },
+      "10": { class_type: "Flux2Scheduler", inputs: { steps: 4, width, height } },
       "11": { class_type: "KSamplerSelect", inputs: { sampler_name: "euler" } },
       "12": { class_type: "RandomNoise", inputs: { noise_seed: seed } },
       "13": { class_type: "SamplerCustomAdvanced", inputs: { noise: ["12", 0], guider: ["6", 0], sampler: ["11", 0], sigmas: ["10", 0], latent_image: ["9", 0] } },

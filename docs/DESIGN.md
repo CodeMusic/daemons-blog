@@ -152,6 +152,7 @@ DAEMONS' `docs/superpowers/specs/2026-12-31-blog-band-design.md`, sections 4, 9,
 | `PUT /api/requests/<id>` | a writer's | `{ticket}`: the request is filed as that ticket, once |
 | `PUT /api/checks/<id>` | a reader's | `{mark, by, findings}` of these very words. A finding is a `must` or a `suggest` |
 | `PUT /api/covers/<id>?alt=` | a reader's | PNG, JPEG or WebP, known by its bytes, with a description |
+| `POST /api/covers/<id>`, `GET` the same | a reader's | `{prompt, alt}`: a cover painted by FLUX at home; and the newest, to look at |
 | `POST /api/letter` | none | A reader's letter, while letters are open |
 
 - `/desk/` is the author's only. The blog holds no key to the tickets: a request waits until DAEMONS' `tools/editorial.py` fetches it.

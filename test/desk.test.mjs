@@ -26,7 +26,7 @@ async function boot({ says = "Let us.", secrets = true } = {}) {
   if (secrets) writeFileSync(f, "## SECRETS §1\nzzsecretzz\n");
   const db = openDb(":memory:"), checker = makeChecker({ secretsFile: f }), store = makeStore(db), keys = makeKeys(db), asked = [];
   const mind = { says };
-  const makers = { chat: async (system, user) => { asked.push({ system, user }); if (mind.says instanceof Error) throw mind.says; return mind.says; }, health: async () => ({}) };
+  const makers = { paint: async (prompt) => { asked.push({ prompt }); if (mind.easel) throw new Error(mind.easel); return PNG; }, chat: async (system, user) => { asked.push({ system, user }); if (mind.says instanceof Error) throw mind.says; return mind.says; }, health: async () => ({}) };
   const syn = makeSynesthesia({ db, checker, mediaDir: dir, source: () => null, makers: {} });
   const server = createServer(makeApp({ db, publicDir: join(ROOT, "public"), mediaDir: dir, checker, syn, makers, daemons: DAEMONS }));
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -204,6 +204,22 @@ run("a post is whole with words, check, cover and reading; without them the user
   assert.match(await (await fetch(`${base}/entry/correct-and-open/`)).text(), new RegExp(file));
   await me.post(`/write/${id}/delete`, {});
   assert.equal((await fetch(`${base}/media/${file}`)).status, 404);
+});
+
+run("a cover painted at home: a busy easel is said, a secret is never sent to it, and its maker can look", async ({ call, W, R, mind, asked }) => {
+  const { id } = await call("POST", "/api/drafts", W, draft()), at = `/api/covers/${id}`;
+  assert.equal((await call("GET", at, R)).status, 404);
+  assert.equal((await call("POST", at, W, { prompt: "A door", alt: "A door" })).status, 403);
+  assert.equal((await call("POST", at, R, { prompt: "A door" })).status, 400);
+  assert.equal((await call("POST", at, R, { prompt: "zzsecretzz", alt: "A door" })).status, 422);
+  assert.equal(asked.length, 0);
+  mind.easel = "BUSY";
+  assert.match((await call("POST", at, R, { prompt: "A door", alt: "A door" })).error, /busy/);
+  mind.easel = "";
+  assert.equal((await call("POST", at, R, { prompt: "A door", alt: "A door" })).status, 201);
+  const seen = await call("GET", at, R);
+  assert.ok(Buffer.from(seen.picture, "base64").equals(PNG)); assert.match(seen.file, /\.png$/);
+  assert.equal((await call("GET", at, W)).status, 403);
 });
 
 run("a changed word undoes the check and the reading, never the cover; the user may publish anyway", async ({ call, store, me, W, R }) => {

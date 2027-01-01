@@ -1,6 +1,8 @@
 // What a program may ask of the blog. Reading: any post a reader could open, as JSON. The door: a daemon leaves a draft
 // with its sources, changes or withdraws it while nobody has saved it, and never publishes. The reader's side: the words
 // to be read aloud, and their recording.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { decodeEntities } from "./archive.mjs";
 import { GUEST_TYPE, houseVoice } from "./desk.mjs";
 import { clean, excerpt } from "./markdown.mjs";
@@ -43,7 +45,7 @@ async function readJson(req) {
   return v && typeof v === "object" && !Array.isArray(v) ? v : refuse(400, "That is not a JSON object.");
 }
 
-export function makeApi({ db, store, checker, keys, readings, daemons, archivePublic, blogs, desk }) {
+export function makeApi({ db, store, checker, keys, readings, daemons, archivePublic, blogs, desk, makers = null, mediaDir = "" }) {
   const { entries, pieces } = store;
   const by = (voice) => voiceName(voice, daemons);
 
@@ -148,6 +150,25 @@ export function makeApi({ db, store, checker, keys, readings, daemons, archivePu
         if (markOf(e) !== f.mark) refuse(409, "The words have changed since this was checked. Read them again.");
         const c = desk.checks.add(e, f);
         return { status: 201, entry: id, must: c.findings.filter((x) => x.kind === "must").length, suggest: c.findings.filter((x) => x.kind === "suggest").length };
+      }
+      if (m?.[1] === "covers" && method === "GET") {         // the newest, for its maker to look at
+        is("reader");
+        const c = desk.covers.current(aloud(id), { waiting: true }) ?? refuse(404, "It has no cover yet.");
+        return { id: c.id, entry: id, state: c.state, alt: c.alt, file: c.file.split("/").pop(), picture: readFileSync(join(mediaDir, c.file)).toString("base64") };
+      }
+      if (m?.[1] === "covers" && method === "POST") {        // painted here, on the home machine's easel
+        is("reader");
+        const f = await readJson(req), prompt = String(f.prompt ?? "").trim();
+        aloud(id);
+        if (!prompt || prompt.length > 2000) refuse(400, "Say what to paint, in at most 2000 characters.");
+        if (!String(f.alt ?? "").trim()) refuse(400, "A cover needs a description, for those who cannot see it.");
+        clear(`${prompt}\n${f.alt}`);
+        if (!makers) refuse(503, "There is no easel here.");
+        let bytes;
+        try { bytes = await makers.paint(prompt, undefined, { width: 1152, height: 640 }); }
+        catch (e) { refuse(503, e.message === "BUSY" ? "The easel is busy. Try again in a few minutes." : `The easel could not paint it: ${e.message}.`); }
+        const c = desk.covers.add(aloud(id), bytes, f.alt);
+        return { status: 201, id: c.id, entry: id, state: c.state };
       }
       if (m?.[1] === "covers" && method === "PUT") {
         is("reader");

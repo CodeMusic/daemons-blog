@@ -38,7 +38,7 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
   const archivePublic = () => setting(db, "archive_public", "0") === "1";
   const keys = makeKeys(db), readings = makeReadings({ db, mediaDir });
   const desk = makeDesk({ db, store, mediaDir, readings }), letters = makeLetters(db);
-  const api = makeApi({ db, store, checker, keys, readings, daemons, archivePublic, blogs: V.BLOGS, desk });
+  const api = makeApi({ db, store, checker, keys, readings, daemons, archivePublic, blogs: V.BLOGS, desk, makers, mediaDir });
   const daemonOf = (voice) => daemons.find((d) => `daemon:${d.number}` === voice);
 
   /** LANGMUSAI's answer at the desk. The page asks again until it is here. */
