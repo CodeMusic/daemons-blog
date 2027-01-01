@@ -40,12 +40,15 @@ export function makeMakers({ llm = "http://roverbyteseer:4000", model = "tiiny-3
 
   /** A cover for one article: what to paint, and the same picture said plainly for those who cannot see it. */
   async function coverPrompt({ title, text }) {
-    const out = await chat(`You choose the cover picture for one article on a blog, made for that article and no other. Reply in exactly this form:\n` +
+    const ask = () => chat(`You choose the cover picture for one article on a blog, made for that article and no other. Reply in exactly this form:\n` +
       `PICTURE: <one sentence of at most 60 words for an image model: the subject, the setting, the light, the colours, the style ` +
       `(painterly, rich colour, wide landscape framing). No words or letters in the picture.>\n` +
       `DESCRIBED: <one or two plain sentences saying what the picture shows, for a reader who cannot see it>\n${RULES}`,
       `Title: ${title}\n\n${text.slice(0, 6000)}`, 300);
-    const prompt = (out.match(/PICTURE:\s*(.+)/i)?.[1] ?? "").trim(), alt = (out.match(/DESCRIBED:\s*(.+)/i)?.[1] ?? "").trim();
+    // it slips out of the form now and then, and a cover that failed waits twelve hours: so it is asked up to three times
+    const said = (out, word) => (out.match(new RegExp(`${word}[*_\\s]*:[*_\\s]*(.+)`, "i"))?.[1] ?? "").replace(/[*_\s]+$/, "").trim();
+    let prompt = "", alt = "";
+    for (let n = 0; n < 3 && !prompt; n++) { const out = await ask(); prompt = said(out, "PICTURE"); alt = said(out, "DESCRIBED"); }
     if (!prompt) throw new Error("the mind chose no picture");
     return { prompt: prompt.slice(0, 2000), alt: (alt || prompt).slice(0, 400) };
   }
