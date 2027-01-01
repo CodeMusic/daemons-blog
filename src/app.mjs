@@ -17,6 +17,8 @@ import { makeReadings } from "./readings.mjs";
 import { chatPrompt, houseVoice, LIMITS, makeDesk, parseAnswer } from "./desk.mjs";
 import { answerPrompt, makeLetters } from "./letters.mjs";
 import { deskPage, lettersBlock } from "./deskviews.mjs";
+import { makeArticles } from "./articles.mjs";
+import { makeCoverer } from "./coverer.mjs";
 
 const TYPES = { ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".png": "image/png",
   ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml",
@@ -30,7 +32,7 @@ async function readForm(req, limit = 2 << 20) {
   return Object.fromEntries(new URLSearchParams(body));
 }
 
-export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons, synOn = true, log = () => {} }) {
+export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons, synOn = true, log = () => {}, clock = undefined }) {
   const store = makeStore(db);
   const auth = makeAuth(db);
   const synReady = () => synOn && checker.ok;   // off without a key: no reader is offered what cannot be made
@@ -38,7 +40,9 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
   const archivePublic = () => setting(db, "archive_public", "0") === "1";
   const keys = makeKeys(db), readings = makeReadings({ db, mediaDir });
   const desk = makeDesk({ db, store, mediaDir, readings }), letters = makeLetters(db);
-  const api = makeApi({ db, store, checker, keys, readings, daemons, archivePublic, blogs: V.BLOGS, desk, makers, mediaDir });
+  const articles = makeArticles({ db, store });
+  const coverer = makeCoverer({ db, store, desk, articles, makers, checker, log, ...(clock ? { clock } : {}) });
+  const api = makeApi({ db, store, checker, keys, readings, daemons, archivePublic, blogs: V.BLOGS, desk, makers, mediaDir, articles, coverer });
   const daemonOf = (voice) => daemons.find((d) => `daemon:${d.number}` === voice);
 
   /** LANGMUSAI's answer at the desk. The page asks again until it is here. */
@@ -99,9 +103,11 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
   const from = (req) => String(req.headers["x-forwarded-for"] ?? req.socket.remoteAddress).split(",").pop().trim();
   const slowed = (who) => { const w = wrong.get(who); if (w && w.until < Date.now()) wrong.delete(who); return (wrong.get(who)?.n ?? 0) >= 10; };
 
+  // an article a reader can open: a published post, or an archive post while the archive is public
+  const shown = (t) => (t.kind === "archive" ? archivePublic() && !t.hidden : t.state === "published");
   const counts = () => Object.fromEntries(db.prepare("SELECT blog, COUNT(*) AS n FROM archive WHERE hidden = 0 GROUP BY blog").all().map((r) => [r.blog, r.n]));
 
-  return async function handle(req, res) {
+  const handle = async function handle(req, res) {
     // where a reader asked, as they asked it: Apache passes the public name and https on
     const proto = req.headers["x-forwarded-proto"] === "https" ? "https" : "http";
     const host = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "").split(",")[0].trim();
@@ -128,13 +134,13 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
           if (!v || !reachable(v, user) || !syn.visible(v, { asker: parseCookies(req.headers.cookie).blog_reader, user })) return notFound(res, user);
         }
         if (rel.startsWith("readings/")) {      // heard by a reader only when approved, published, and still of these words
-          const r = readings.byFile(rel), e = r && store.entries.get(r.entry_id);
-          if (!e || (!user && (e.state !== "published" || readings.current(e)?.id !== r.id))) return notFound(res, user);
+          const r = readings.byFile(rel), e = r && articles.get(r.kind, r.entry_id);
+          if (!e || (!user && (!shown(e) || readings.current(e)?.id !== r.id))) return notFound(res, user);
           return serveFile(req, res, mediaDir, rel, "private, no-cache") || notFound(res, user);
         }
         if (rel.startsWith("covers/")) {        // seen by a reader only when approved, on a published post
-          const c = desk.covers.byFile(rel), e = c && store.entries.get(c.entry_id);
-          if (!e || (!user && (e.state !== "published" || desk.covers.current(e)?.id !== c.id))) return notFound(res, user);
+          const c = desk.covers.byFile(rel), e = c && articles.get(c.kind, c.entry_id);
+          if (!e || (!user && (!shown(e) || desk.covers.current(e)?.id !== c.id))) return notFound(res, user);
           return serveFile(req, res, mediaDir, rel, "private, no-cache") || notFound(res, user);
         }
         return serveFile(req, res, mediaDir, rel) || notFound(res, user);
@@ -185,7 +191,9 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
           const post = db.prepare("SELECT * FROM archive WHERE blog = ? AND slug = ?").get(m[1], m[2]);
           if (!post || (post.hidden && !user)) return notFound(res, user);
           const asker = readerId(req, res);
-          return send(res, 200, V.archivePost({ post, versions: syn.of("archive", post.id, { asker, user }), themes: store.themes.list(), user, synEnabled: synReady() && !post.hidden }));
+          const t = articles.archive(post);
+          return send(res, 200, V.archivePost({ post, versions: syn.of("archive", post.id, { asker, user }), themes: store.themes.list(), user, synEnabled: synReady() && !post.hidden,
+            cover: desk.covers.current(t, { waiting: Boolean(user) }), reading: readings.current(t, { waiting: Boolean(user) }), daemons }));
         }
         return notFound(res, user);
       }
@@ -238,7 +246,7 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
       if (path === "/signout") { auth.signOut(req); return redirect(res, "/", { "set-cookie": "blog_session=; Path=/; Max-Age=0" }); }
 
       // everything below is the author's
-      const mine = ["/desk", "/write", "/types", "/themes", "/versions", "/flagged", "/names", "/keys", "/notes", "/api/preview"];
+      const mine = ["/desk", "/made", "/write", "/types", "/themes", "/versions", "/flagged", "/names", "/keys", "/notes", "/api/preview"];
       if (!mine.some((p) => path === p || path.startsWith(p + "/"))) return notFound(res, user);
       if (!user) return redirect(res, "/signin");
       let form = {};
@@ -311,6 +319,46 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
         return notFound(res, user);
       }
 
+      // MADE: the covers and readings made at home, waiting for the author
+      if (path === "/made" || path === "/made/" || path.startsWith("/made/")) {
+        const back = (text) => redirect(res, `/made/?msg=${encodeURIComponent(text)}`);
+        const of = (x) => articles.get(x.kind, x.entry_id);
+        if (method === "GET" && (path === "/made" || path === "/made/")) {
+          const list = (rows) => rows.map((x) => ({ x, t: of(x) })).filter(({ t }) => t).map(({ x, t }) => ({ ...x, title: t.title, href: articles.href(t) }));
+          return send(res, 200, A.madePage({ covers: list(desk.covers.waiting()), readings: list(readings.waiting()), left: coverer.left(), daemons, user, csrf, msg,
+            coversAuto: coverer.auto(), readingsEvery: setting(db, "readings_every", "1") === "1" }));
+        }
+        if (method === "POST" && path === "/made/settings") {
+          setSetting(db, "covers_auto", form.covers_auto === "1" ? "1" : "0");
+          setSetting(db, "readings_every", form.readings_every === "1" ? "1" : "0");
+          if (form.covers_auto === "1") coverer.poke();
+          return back("Saved.");
+        }
+        if (method === "POST" && path === "/made/all") {
+          let n = 0;
+          if (form.what === "covers") for (const c of desk.covers.waiting()) { const t = of(c); if (t && desk.covers.approve(t, c.id)) n++; }
+          if (form.what === "readings") for (const r of readings.waiting()) { const t = of(r); if (t && readings.approve(t, r.id)) n++; }
+          return back(`${n} approved.`);
+        }
+        if (method === "POST" && (m = path.match(/^\/made\/(cover|reading)\/(\d+)$/))) {
+          const x = m[1] === "cover" ? db.prepare("SELECT * FROM covers WHERE id = ?").get(Number(m[2])) : db.prepare("SELECT * FROM readings WHERE id = ?").get(Number(m[2]));
+          const t = x && of(x);
+          if (!t) return back("That one is gone.");
+          if (form.action === "again" && m[1] === "cover") { coverer.want(t, { again: true }); return back(`Another cover for "${t.title}" is being made.`); }
+          const kit = m[1] === "cover" ? desk.covers : readings;
+          if (form.action === "approve") return back(kit.approve(t, x.id) ? "Approved." : "The words have changed since that reading.");
+          kit.remove(t.id, x.id, x.kind);
+          return back("Removed.");
+        }
+        if (method === "POST" && (m = path.match(/^\/made\/paint\/(entry|archive)\/(\d+)$/))) {
+          const t = articles.get(m[1], Number(m[2]));
+          if (!t) return notFound(res, user);
+          coverer.want(t, { again: true });
+          return redirect(res, `${articles.href(t)}`);
+        }
+        return notFound(res, user);
+      }
+
       if (path === "/names" || path === "/names/") {
         if (method === "POST") {
           try { auth.rename(user, form.login, form.pen); } catch (e) {
@@ -342,7 +390,7 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
         const show = (extra) => send(res, extra.error ? 400 : 200, A.editor({ entry, types: store.types.list(), daemons, user, csrf, voiceReady,
           notes: entry ? store.notes.of(entry.id, { all: true }) : [],
           piece: entry ? store.pieces.get(entry.id) : null, reading: entry ? readings.current(entry, { waiting: true }) : null,
-          cover: entry ? desk.covers.current(entry, { waiting: true }) : null, check: entry ? desk.checks.current(entry) : null, ...extra }));
+          cover: entry ? desk.covers.current(entry, { waiting: true }) : null, painting: entry ? coverer.wanted(entry) : false, check: entry ? desk.checks.current(entry) : null, ...extra }));
         if (method === "GET") return show({ msg });
         const fields = { id: entry?.id ?? null, title: form.title, body_md: form.body_md ?? "", type: form.type, voice: form.voice || "author" };
         if (gone) return show({ entry: { ...fields, id: null, state: "draft" }, error: "That entry was taken back or deleted while you had it open. Your words are here: save to keep them as a new entry." });
@@ -370,6 +418,7 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
           store.pieces.claim(id);
           if (action === "publish" && form.reading) readings.approve(store.entries.get(id), form.reading);   // the one the author could hear
           if (action === "publish" && form.cover) desk.covers.approve(store.entries.get(id), form.cover);
+          if (action === "publish" && !desk.covers.current(store.entries.get(id), { waiting: true })) coverer.want(store.entries.get(id));
           return redirect(res, `/write/${id}?msg=${encodeURIComponent(state === "published" ? "Published." : "Saved.")}`);
         } catch (e) { return show({ entry: entry ? { ...entry, ...fields } : { ...fields, state: "draft" }, error: e.message }); }
       }
@@ -388,6 +437,7 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
       if (method === "POST" && (m = path.match(/^\/write\/(\d+)\/cover$/))) {
         const entry = store.entries.get(Number(m[1]));
         if (!entry) return notFound(res, user);
+        if (form.action === "paint") { coverer.want(entry, { again: true }); return redirect(res, `/write/${entry.id}?msg=${encodeURIComponent("A cover is being made at home. It will be here in a few minutes.")}`); }
         const ok = form.action === "approve" ? desk.covers.approve(entry, form.cover) : (desk.covers.remove(entry.id, form.cover), true);
         return redirect(res, `/write/${entry.id}?msg=${encodeURIComponent(!ok ? "That cover is gone." : form.action === "approve" ? "The cover is approved." : "The cover is removed.")}`);
       }
@@ -473,4 +523,6 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
       if (!res.headersSent) send(res, e.status ?? 500, V.messagePage({ title: "Something went wrong", text: "It has been noted.", user }));
     }
   };
+  handle.coverer = coverer;
+  return handle;
 }

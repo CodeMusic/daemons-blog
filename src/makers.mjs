@@ -38,6 +38,18 @@ export function makeMakers({ llm = "http://roverbyteseer:4000", model = "tiiny-3
       `Title: ${title}\n\n${text.slice(0, 6000)}`, 200);
   }
 
+  /** A cover for one article: what to paint, and the same picture said plainly for those who cannot see it. */
+  async function coverPrompt({ title, text }) {
+    const out = await chat(`You choose the cover picture for one article on a blog, made for that article and no other. Reply in exactly this form:\n` +
+      `PICTURE: <one sentence of at most 60 words for an image model: the subject, the setting, the light, the colours, the style ` +
+      `(painterly, rich colour, wide landscape framing). No words or letters in the picture.>\n` +
+      `DESCRIBED: <one or two plain sentences saying what the picture shows, for a reader who cannot see it>\n${RULES}`,
+      `Title: ${title}\n\n${text.slice(0, 6000)}`, 300);
+    const prompt = (out.match(/PICTURE:\s*(.+)/i)?.[1] ?? "").trim(), alt = (out.match(/DESCRIBED:\s*(.+)/i)?.[1] ?? "").trim();
+    if (!prompt) throw new Error("the mind chose no picture");
+    return { prompt: prompt.slice(0, 2000), alt: (alt || prompt).slice(0, 400) };
+  }
+
   async function paint(prompt, seed = Math.floor(Math.random() * 2 ** 31), { width = 768, height = 768 } = {}) {
     const q = await (await f(`${comfy}/queue`)).json();
     if (q.queue_running?.length || q.queue_pending?.length) throw new Error("BUSY");
@@ -122,5 +134,5 @@ export function makeMakers({ llm = "http://roverbyteseer:4000", model = "tiiny-3
       music: await ok(`${door}/health`) };
   }
 
-  return { chat, retell, picturePrompt, paint, songWords, sing, health };
+  return { chat, retell, picturePrompt, coverPrompt, paint, songWords, sing, health };
 }

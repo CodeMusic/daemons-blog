@@ -38,7 +38,7 @@ ${description ? `<meta name="description" content="${h(description)}">` : ""}
   <nav class="nav">
     <a href="/" ${nav === "home" ? 'aria-current="page"' : ""}>NEW</a>
     <a href="/archive/" ${nav === "archive" ? 'aria-current="page"' : ""}>ARCHIVE</a>
-    ${user ? `<a href="/desk/" ${nav === "desk" ? 'aria-current="page"' : ""}>DESK</a><a href="/write/" ${nav === "write" ? 'aria-current="page"' : ""}>WRITE</a><a href="/types/" ${nav === "types" ? 'aria-current="page"' : ""}>TYPES</a><a href="/versions/" ${nav === "versions" ? 'aria-current="page"' : ""}>VERSIONS</a><a href="/names/" ${nav === "names" ? 'aria-current="page"' : ""}>NAMES</a>` : ""}
+    ${user ? `<a href="/desk/" ${nav === "desk" ? 'aria-current="page"' : ""}>DESK</a><a href="/made/" ${nav === "made" ? 'aria-current="page"' : ""}>MADE</a><a href="/write/" ${nav === "write" ? 'aria-current="page"' : ""}>WRITE</a><a href="/types/" ${nav === "types" ? 'aria-current="page"' : ""}>TYPES</a><a href="/versions/" ${nav === "versions" ? 'aria-current="page"' : ""}>VERSIONS</a><a href="/names/" ${nav === "names" ? 'aria-current="page"' : ""}>NAMES</a>` : ""}
   </nav>
 </div></header>
 <main class="wrap">${body}</main>
@@ -105,11 +105,11 @@ export function synesthesiaBar({ target, id, versions, themes, enabled }) {
   <div class="versions">${versions.map((v) => versionBlock(v, themes)).join("")}</div></section>`;
 }
 
-/** The player at the top of a post: its author, reading it. */
+/** The player at the top of a post: its author reading it, or the daemon who read it for them. */
 export function player(reading, entry, daemons, { user = null } = {}) {
   if (!reading) return "";
   const s = reading.seconds, long = s ? ` · ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "";
-  return `<figure class="reading"><figcaption>Read by <b>${h(voiceName(entry.voice, daemons))}</b><span class="hint">${long}</span>
+  return `<figure class="reading"><figcaption>Read by <b>${h(voiceName(reading.reader || entry.voice, daemons))}</b><span class="hint">${long}</span>
   ${user && reading.state !== "approved" ? `<span class="pending">DRAFT · only you can hear this</span>` : ""}</figcaption>
   <audio controls preload="none" src="/media/${h(reading.file)}"></audio></figure>`;
 }
@@ -122,7 +122,7 @@ export function entryPage({ entry, type, notes, versions, themes, daemons, user,
   ${entry.state !== "published" ? `<span class="pending">DRAFT · not published</span>` : ""}
   ${user ? `<a class="edit" href="/write/${entry.id}">edit</a>` : ""}</div>
   <h1>${h(entry.title)}</h1></header>
-  ${cover ? `<figure class="cover">${coverImg(cover, "")}${user && cover.state !== "approved" ? `<figcaption><span class="pending">DRAFT · only you can see this</span></figcaption>` : ""}</figure>` : ""}
+  ${coverFigure(cover, user)}
   ${player(reading, entry, daemons, { user })}
   <div class="body-and-margin"><div class="prose">${md(entry.body_md)}</div>${aside}</div>
 </article>
@@ -150,9 +150,15 @@ export function archiveBlog({ slug, posts, user }) {
     `<li><a href="/archive/${slug}/${h(p.slug)}/">${h(p.title)}</a> <time>${h(fmtDate(p.date))}</time>${user && p.hidden ? ` <span class="pending">hidden</span>` : ""}</li>`).join("")}</ul>`).join("")}</section>` });
 }
 
-export function archivePost({ post, versions, themes, user, synEnabled }) {
+/** An article's cover, with DRAFT on it for the author until it is approved. */
+export const coverFigure = (cover, user) => (cover ? `<figure class="cover">${coverImg(cover, "")}${user && cover.state !== "approved"
+  ? `<figcaption><span class="pending">DRAFT · only you can see this</span> <a href="/made/">MADE</a></figcaption>` : ""}</figure>` : "");
+
+export function archivePost({ post, versions, themes, user, synEnabled, cover = null, reading = null, daemons = [] }) {
   const b = BLOGS[post.blog];
+  // made now, so in colour: outside the grey of the past, as SYNESTHESIA's versions are
   return layout({ title: post.title, past: true, user, body: `
+${coverFigure(cover, user)}${player(reading, { voice: "author" }, daemons, { user })}
 <article class="entry archived greyable"><header><div class="meta"><a class="chip" href="/archive/${h(post.blog)}/">${h(b.name)}</a>
   <time>${h(fmtDate(post.date))}</time> <a href="${h(post.url)}">first published here</a></div><h1>${h(post.title)}</h1></header>
   <div class="prose">${post.html}</div></article>
