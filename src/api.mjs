@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { decodeEntities } from "./archive.mjs";
 import { GUEST_TYPE, houseVoice } from "./desk.mjs";
 import { clean, excerpt } from "./markdown.mjs";
-import { isMp3, markOf } from "./readings.mjs";
+import { isMp3, kindOf, markOf } from "./readings.mjs";
+import { setting } from "./db.mjs";
 import { voiceName } from "./views.mjs";
 
 export const PAGE = 50;
@@ -45,7 +46,7 @@ async function readJson(req) {
   return v && typeof v === "object" && !Array.isArray(v) ? v : refuse(400, "That is not a JSON object.");
 }
 
-export function makeApi({ db, store, checker, keys, readings, daemons, archivePublic, blogs, desk, makers = null, mediaDir = "" }) {
+export function makeApi({ db, store, checker, keys, readings, daemons, archivePublic, blogs, desk, makers = null, mediaDir = "", articles = null, coverer = null }) {
   const { entries, pieces } = store;
   const by = (voice) => voiceName(voice, daemons);
 
@@ -85,6 +86,34 @@ export function makeApi({ db, store, checker, keys, readings, daemons, archivePu
     const e = entries.get(id);
     if (!e || !/^daemon:\d+$/.test(e.voice) || (e.state !== "published" && !pieces.get(id))) refuse(404, "There is nothing of that number to read aloud.");
     return e;
+  }
+
+  /** Every article is read aloud unless the author keeps it to the daemons' own posts (the setting "readings_every"). */
+  const everyArticle = () => setting(db, "readings_every", "1") === "1";
+  const own = (t) => kindOf(t) === "entry" && /^daemon:\d+$/.test(t.voice);
+  /** What may be read aloud: a daemon's own words, as `aloud`; and, while every article is, any published post or archive post. */
+  function readable(kind, id) {
+    if (kind === "entry") {
+      const e = entries.get(id);
+      if (e && own(e) && (e.state === "published" || pieces.get(id))) return e;
+      if (e && everyArticle() && e.state === "published") return e;
+    } else if (everyArticle() && articles) {
+      const t = articles.get("archive", id);
+      if (t && !t.hidden) return t;
+    }
+    refuse(404, "There is nothing of that number to read aloud.");
+  }
+  const spoken = (t) => ({ kind: kindOf(t), id: t.id, title: t.title, voice: t.voice, by: by(t.voice), own: own(t), text: t.body_md, mark: markOf(t) });
+  /** Every article waiting for its reading: a daemon's drafts first, then the published posts, then the archive. */
+  function due(most) {
+    const out = [], lacks = (t) => !readings.current(t, { waiting: true });
+    for (const p of pieces.list()) { const e = entries.get(p.entry_id); if (e && own(e) && e.state !== "published" && lacks(e)) out.push(e); }
+    for (const e of entries.published({ limit: 10_000 })) if ((own(e) || everyArticle()) && lacks(e)) out.push(e);
+    if (everyArticle() && articles) for (const a of db.prepare("SELECT id FROM archive WHERE hidden = 0 ORDER BY date DESC").all()) {
+      const t = articles.get("archive", a.id);
+      if (lacks(t)) out.push(t);
+    }
+    return { every: everyArticle(), total: out.length, due: out.slice(0, most).map((t) => ({ kind: kindOf(t), id: t.id, title: t.title, by: by(t.voice), own: own(t), chars: t.body_md.length })) };
   }
 
   async function route(req, path, url) {
@@ -181,7 +210,7 @@ export function makeApi({ db, store, checker, keys, readings, daemons, archivePu
       refuse(405, "The desk does not do that.");
     }
 
-    if (path === "/api/drafts" || path.startsWith("/api/drafts/") || path.startsWith("/api/readings/")) {
+    if (path === "/api/drafts" || path.startsWith("/api/drafts/") || path.startsWith("/api/readings/") || path.startsWith("/api/aloud/")) {
       const key = keys.of(req);
       if (!key) refuse(401, "This needs a daemon's key, from home.");
       const writer = () => (key.kind === "writer" ? key : refuse(403, "That takes a writer's key."));
@@ -199,6 +228,7 @@ export function makeApi({ db, store, checker, keys, readings, daemons, archivePu
           pieces.set(n, { voice: key.voice, title: f.title, ticket: f.ticket, sources: f.sources, body_md: f.body_md });
           return n;
         });
+        coverer?.poke();
         return { status: 201, ...brief(pieces.get(id)), mark: markOf(entries.get(id)) };
       }
       if ((m = path.match(/^\/api\/drafts\/(\d{1,9})$/))) {
@@ -219,15 +249,22 @@ export function makeApi({ db, store, checker, keys, readings, daemons, archivePu
         }
         if (method === "DELETE") { writer(); mine(key, id); readings.removeAll(id); desk.covers.removeAll(id); entries.remove(id); return { id, state: "withdrawn" }; }
       }
-      if (method === "PUT" && (m = path.match(/^\/api\/readings\/(\d{1,9})$/))) {
+      if (method === "GET" && path === "/api/readings/due") {
         reader();
-        const id = Number(m[1]), mark = url.searchParams.get("mark") ?? "";
-        const same = () => { const e = aloud(id); return markOf(e) === mark ? e : refuse(409, "The words have changed since this was read. Read them again."); };
-        same();
+        return due(Math.min(200, Math.max(1, Math.floor(Number(url.searchParams.get("most"))) || 20)));
+      }
+      if (method === "GET" && (m = path.match(/^\/api\/aloud\/(entry|archive)\/(\d{1,9})$/))) { reader(); return spoken(readable(m[1], Number(m[2]))); }
+      if (method === "PUT" && (m = path.match(/^\/api\/readings\/(?:(archive)\/)?(\d{1,9})$/))) {
+        reader();
+        const kind = m[1] ?? "entry", id = Number(m[2]), mark = url.searchParams.get("mark") ?? "";
+        const same = () => { const e = readable(kind, id); return markOf(e) === mark ? e : refuse(409, "The words have changed since this was read. Read them again."); };
+        const t = same(), said = url.searchParams.get("by") ?? "";
+        // a daemon's own post is read by that daemon; anything else says which daemon read it, and the player names it
+        const reader_ = own(t) ? t.voice : /^daemon:\d+$/.test(said) ? said : refuse(400, "Say which daemon read it: by=daemon:N.");
         const bytes = await readBytes(req, LIMITS.audio);
         if (!isMp3(bytes)) refuse(415, "A recording is an MP3.");
-        const r = readings.add(same(), bytes, url.searchParams.get("seconds"));
-        return { status: 201, id: r.id, entry: id, state: r.state, seconds: r.seconds };
+        const r = readings.add(same(), bytes, url.searchParams.get("seconds"), reader_);
+        return { status: 201, id: r.id, kind, entry: id, state: r.state, seconds: r.seconds, by: by(reader_) };
       }
       refuse(405, "The door does not do that.");
     }

@@ -1,4 +1,4 @@
-// THE BLOG: DAEMONS' blog. One process: the pages, the author's desk, and SYNESTHESIA's worker.
+// THE BLOG: DAEMONS' blog. One process: the pages, the author's desk, SYNESTHESIA's worker, and the one that makes covers.
 //   node server.mjs                     http://localhost:4785
 // Environment: PORT (4785), HOST (0.0.0.0), BLOG_DATA (./data: the database, media, daemons.json),
 // BLOG_SECRETS (DAEMONS' docs/private/secrets_patterns.txt), BLOG_PERSONAL ($BLOG_DATA/personal_patterns.txt),
@@ -42,5 +42,5 @@ const handle = makeApp({ db, publicDir: join(ROOT, "public"), mediaDir: MEDIA, c
 const port = Number(env.PORT ?? 4785), host = env.HOST ?? "0.0.0.0";
 createServer(handle).listen(port, host, () => {
   log(`THE BLOG on http://${host}:${port} (data ${DATA}; ${daemons.length} daemons; secrets ${checker.ok ? "loaded" : "MISSING: SYNESTHESIA off"})`);
-  if (synOn) syn.start();
+  if (synOn) { syn.start(); handle.coverer.start(); }      // covers are made on the same home machines, so they need the same key
 });

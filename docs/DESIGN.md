@@ -160,6 +160,27 @@ DAEMONS' `docs/superpowers/specs/2026-12-31-blog-band-design.md`, sections 4, 9,
 - LANGMUSAI (`house_voice` in the settings) files by subject; *Daemon entry* is for guests.
 - A cover and a letter are public only once approved. The home model that answers has no tools, and a letter is framed as a stranger's words.
 
+## Every article: its cover and its reading (2027-01-01, DRAFT)
+
+*DAEMONS T-938 and T-939 (the user, 2027-01-01): every article has a cover made for it by the home model, and a reading.*
+
+| Address | Key | What |
+|---|---|---|
+| `GET /api/readings/due?most=20` | a reader's | What waits for its reading: a daemon's drafts, then the published posts, then the archive |
+| `GET /api/aloud/entry/<id>`, `/api/aloud/archive/<id>` | a reader's | The words to read and their mark; `own` says whether a daemon wrote them |
+| `PUT /api/readings/archive/<id>?mark=&seconds=&by=daemon:N` | a reader's | An archive post's recording. `by` is needed for any words a daemon did not write, and the player names it |
+
+- **Covers without asking** (`src/coverer.mjs`): the home model (the Tiiny's, through LiteLLM) reads the article and
+  answers with the picture and its description; FLUX paints it at 1152 by 640. One at a time: what was just published,
+  then a daemon's waiting draft, then any published post, then, between midnight and six in Toronto, the archive. The
+  author's own draft is covered when *Paint a cover* is pressed. A cover that fails is tried again after twelve hours.
+- **Readings of every article**, while *Read every article aloud* is on (the default). Off, only the daemons' own posts
+  are read, as before. The blog makes no recording: DAEMONS' `tools/blog.py readings --record` does, on a home machine.
+- **MADE** (`/made/`) holds what the home machines made and the two settings. Nothing there is seen or heard by anyone
+  else until it is approved; *Approve all* takes a whole archive's at once. An archive post's cover and reading are in
+  colour, outside the grey of the past, as SYNESTHESIA's versions are.
+- Covers and readings carry the kind of article (`kind`: `entry` or `archive`); a reading also says who read it (`reader`).
+
 ## Left to the builder
 
 - Markdown renderer and HTML sanitiser (small vetted dependencies are fine).

@@ -58,7 +58,7 @@ const checkBox = (check) => !check ? "" : `<div class="piece"><h2>The check${che
 ${check.findings.length ? check.findings.map((f) => `<div class="finding ${f.kind}"><span class="pending">${f.kind === "must" ? "must be put right" : "suggested"}</span><p>${h(f.why)}</p>
 ${f.was ? `<p class="was"><span class="hint">as it is</span> ${h(f.was)}</p>` : ""}${f.now ? `<p class="now"><span class="hint">instead</span> ${h(f.now)}</p>` : ""}</div>`).join("") : `<p>Nothing to put right.</p>`}</div>`;
 
-export function editor({ entry, types, daemons, notes, user, csrf, msg, error, voiceReady, piece = null, reading = null, cover = null, check = null, warn = null, lacks = [], action = "" }) {
+export function editor({ entry, types, daemons, notes, user, csrf, msg, error, voiceReady, piece = null, reading = null, cover = null, painting = false, check = null, warn = null, lacks = [], action = "" }) {
   const e = entry ?? { title: "", body_md: "", type: types[0]?.slug, voice: "author", state: "draft" };
   const voiceOpts = `<option value="author" ${e.voice === "author" ? "selected" : ""}>The author</option>` +
     daemons.map((d) => `<option value="daemon:${d.number}" ${e.voice === `daemon:${d.number}` ? "selected" : ""}>${h(d.name)} (${h(d.types.join("/"))})</option>`).join("");
@@ -81,10 +81,11 @@ ${entry?.state === "published" ? `<button name="action" value="unpublish">Unpubl
 ${entry?.id ? `<a href="/entry/${h(entry.slug)}/">view</a>` : ""}</div></form>
 ${entry?.id ? pieceBox(piece, daemons) : ""}
 ${entry?.id ? checkBox(check) : ""}
-${cover ? `<div class="piece"><h2>The cover</h2><img src="/media/${h(cover.file)}" alt="${h(cover.alt)}" class="made-image"><p class="hint">Described as: ${h(cover.alt)}</p>
-<form method="post" action="/write/${entry.id}/cover" class="inline">${csrfField(csrf)}<input type="hidden" name="cover" value="${cover.id}">
-${cover.state !== "approved" ? `<button name="action" value="approve">Approve the cover</button>` : ""}<button name="action" value="remove">Remove it</button></form>
-<p class="hint">Publishing approves it too.</p></div>` : ""}
+${entry?.id ? `<div class="piece"><h2>The cover</h2>${cover ? `<img src="/media/${h(cover.file)}" alt="${h(cover.alt)}" class="made-image"><p class="hint">Described as: ${h(cover.alt)}</p>` : ""}
+<form method="post" action="/write/${entry.id}/cover" class="inline">${csrfField(csrf)}${cover ? `<input type="hidden" name="cover" value="${cover.id}">` : ""}
+${cover && cover.state !== "approved" ? `<button name="action" value="approve">Approve the cover</button>` : ""}${cover ? `<button name="action" value="remove">Remove it</button>` : ""}
+${painting ? "" : `<button name="action" value="paint">${cover ? "Paint another" : "Paint a cover"}</button>`}</form>
+<p class="hint">${painting ? "A cover is being made at home, chosen by the home model from these words. It comes here in a few minutes. " : cover ? "" : "Made at home for this post: a daemon's draft and every published post get one without asking. "}${cover ? "Publishing approves it too." : ""}</p></div>` : ""}
 ${reading ? `<div class="piece"><h2>The reading</h2>${player(reading, entry, daemons, { user })}
 <form method="post" action="/write/${entry.id}/reading" class="inline">${csrfField(csrf)}<input type="hidden" name="reading" value="${reading.id}">
 ${reading.state !== "approved" ? `<button name="action" value="approve">Approve the reading</button>` : ""}<button name="action" value="remove">Remove it</button></form>
@@ -150,5 +151,30 @@ match the secret patterns, the word daemons are taken for, or your personal list
 ${posts.map((p) => `<div class="vrow"><div><b>${h(p.title)}</b> <span class="hint">${h(BLOGS[p.blog].name)} · ${h(p.date.slice(0, 10))} · matched: ${h(p.flags)}</span>
 <a href="/archive/${h(p.blog)}/${h(p.slug)}/">read</a></div>
 <form method="post" action="/flagged/${p.id}" class="inline">${csrfField(csrf)}<button name="hidden" value="${p.hidden ? "0" : "1"}">${p.hidden ? "Show it" : "Hide it"}</button></form>${p.hidden ? ` <span class="pending">hidden</span>` : ""}</div>`).join("") || `<p class="empty">Nothing flagged.</p>`}
+</section>` });
+}
+
+/** MADE: what the home machines made for the articles, waiting for the author, and the two settings that say what is made. */
+export function madePage({ covers, readings, left, daemons, user, csrf, msg, coversAuto, readingsEvery }) {
+  const when = (x) => h(x.created.slice(0, 16).replace("T", " "));
+  const buttons = (what, x, more = "") => `<form method="post" action="/made/${what}/${x.id}" class="inline">${csrfField(csrf)}
+<button name="action" value="approve" class="primary">Approve</button><button name="action" value="remove">Remove</button>${more}</form>`;
+  const cover = (c) => `<div class="vrow"><div><b>${h(c.title)}</b> <span class="hint">${c.kind === "archive" ? "archive · " : ""}${when(c)}</span> <a href="${h(c.href)}">open</a></div>
+<img src="/media/${h(c.file)}" class="thumb" alt="${h(c.alt)}"><p class="hint">Described as: ${h(c.alt)}</p>
+${buttons("cover", c, `<button name="action" value="again">Paint another</button>`)}</div>`;
+  const reading = (r) => `<div class="vrow"><div><b>${h(r.title)}</b> <span class="hint">${r.kind === "archive" ? "archive · " : ""}read by ${h(voiceName(r.reader || "author", daemons))} · ${when(r)}</span> <a href="${h(r.href)}">open</a></div>
+<audio controls preload="none" src="/media/${h(r.file)}"></audio>${buttons("reading", r)}</div>`;
+  const all = (what, n) => (n > 1 ? `<form method="post" action="/made/all" class="inline">${csrfField(csrf)}<button name="what" value="${what}">Approve all ${n}</button></form>` : "");
+  return layout({ title: "Made", nav: "made", user, body: `<section class="panel">
+<h1>MADE</h1>${flash(msg)}
+<p class="hint">Covers and readings made at home for every article: the home model chooses each picture and FLUX paints it; a daemon reads each
+article aloud. Nothing here is seen or heard by anyone else until you approve it.</p>
+<form method="post" action="/made/settings" class="stack">${csrfField(csrf)}
+<label><input type="checkbox" name="covers_auto" value="1" ${coversAuto ? "checked" : ""}> Make covers without being asked: a daemon's drafts and the published posts at once, the archive at night</label>
+<label><input type="checkbox" name="readings_every" value="1" ${readingsEvery ? "checked" : ""}> Read every article aloud, the archive and my own posts too (off: only the daemons' own posts)</label>
+<button>Save</button></form>
+<p class="hint">Still without a cover: ${left.posts} post${left.posts === 1 ? "" : "s"}, ${left.archive} in the archive.</p>
+<h2>Covers waiting for you (${covers.length})</h2>${all("covers", covers.length)}${covers.map(cover).join("") || `<p class="empty">Nothing waiting.</p>`}
+<h2>Readings waiting for you (${readings.length})</h2>${all("readings", readings.length)}${readings.map(reading).join("") || `<p class="empty">Nothing waiting.</p>`}
 </section>` });
 }

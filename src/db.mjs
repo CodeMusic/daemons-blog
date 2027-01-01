@@ -64,9 +64,17 @@ export function openDb(path) {
     for (const row of SEED_THEMES) th.run(...row);
     db.prepare("INSERT INTO settings (key, value) VALUES ('seeded', '1')").run();
   }
+  // what came after a table was first made: an archive post has a cover and a reading too, and a reading says who read it
+  addColumn(db, "covers", "kind", "TEXT NOT NULL DEFAULT 'entry'");
+  addColumn(db, "readings", "kind", "TEXT NOT NULL DEFAULT 'entry'");
+  addColumn(db, "readings", "reader", "TEXT NOT NULL DEFAULT ''");
   db.prepare("INSERT OR IGNORE INTO types (slug, name, colour, blurb, builtin, ord) VALUES (?, 'Uncategorised', '#9aa0a6', 'Entries whose type was removed.', 1, 999)")
     .run(UNCATEGORISED);
   return db;
+}
+
+function addColumn(db, table, column, type) {
+  if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
 }
 
 export const now = () => new Date().toISOString();

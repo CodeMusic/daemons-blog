@@ -4,7 +4,7 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { now, setting } from "./db.mjs";
-import { markOf } from "./readings.mjs";
+import { kindOf, markOf } from "./readings.mjs";
 
 export const GUEST_TYPE = "daemon";                    // Daemon entry: a guest's. The house daemon files by subject
 export const LIMITS = { words: 2000, ideas: 12, queued: 5, title: 200, alt: 500, findings: 40, said: 2000 };
@@ -109,33 +109,36 @@ export function makeDesk({ db, store, mediaDir, readings }) {
   };
 
   const dropCover = (c) => { db.prepare("DELETE FROM covers WHERE id = ?").run(c.id); rmSync(join(mediaDir, c.file), { force: true }); };
-  const allCovers = (entryId) => db.prepare("SELECT * FROM covers WHERE entry_id = ? ORDER BY id DESC").all(entryId);
+  const allCovers = (id, kind = "entry") => db.prepare("SELECT * FROM covers WHERE entry_id = ? AND kind = ? ORDER BY id DESC").all(id, kind);
   const covers = {
     byFile: (file) => db.prepare("SELECT * FROM covers WHERE file = ?").get(file),
     /** The approved one for a reader; the author sees the newest. */
-    current: (entry, { waiting = false } = {}) => allCovers(entry.id).find((c) => waiting || c.state === "approved") ?? null,
+    current: (entry, { waiting = false } = {}) => allCovers(entry.id, kindOf(entry)).find((c) => waiting || c.state === "approved") ?? null,
     add(entry, bytes, alt) {
+      const where = kindOf(entry);
       const kind = pictureKind(bytes), said = String(alt ?? "").trim();
       if (!kind) bad("A cover is a PNG, a JPEG or a WebP.", 415);
       if (!said || said.length > LIMITS.alt) bad(`A cover needs a description of at most ${LIMITS.alt} characters, for those who cannot see it.`);
-      const id = Number(db.prepare("INSERT INTO covers (entry_id, file, alt, created) VALUES (?, '', ?, ?)").run(entry.id, said, now()).lastInsertRowid);
-      const file = `covers/${entry.id}-${id}.${kind}`;
+      const id = Number(db.prepare("INSERT INTO covers (entry_id, kind, file, alt, created) VALUES (?, ?, '', ?, ?)").run(entry.id, where, said, now()).lastInsertRowid);
+      const file = `covers/${where === "archive" ? "archive-" : ""}${entry.id}-${id}.${kind}`;
       try { mkdirSync(join(mediaDir, "covers"), { recursive: true }); writeFileSync(join(mediaDir, file), bytes); }
       catch (e) { db.prepare("DELETE FROM covers WHERE id = ?").run(id); throw e; }
       db.prepare("UPDATE covers SET file = ? WHERE id = ?").run(file, id);
-      for (const c of allCovers(entry.id)) if (c.id !== id && c.state === "waiting") dropCover(c);
+      for (const c of allCovers(entry.id, where)) if (c.id !== id && c.state === "waiting") dropCover(c);
       return get("covers", id);
     },
     /** Approve the one the author saw; it takes the place of any other. */
     approve(entry, id) {
-      const c = allCovers(entry.id).find((x) => x.id === Number(id));
+      const c = allCovers(entry.id, kindOf(entry)).find((x) => x.id === Number(id));
       if (!c) return false;
       db.prepare("UPDATE covers SET state = 'approved' WHERE id = ?").run(c.id);
-      for (const x of allCovers(entry.id)) if (x.id !== c.id) dropCover(x);
+      for (const x of allCovers(entry.id, kindOf(entry))) if (x.id !== c.id) dropCover(x);
       return true;
     },
-    remove(entryId, id) { for (const c of allCovers(entryId)) if (c.id === Number(id)) dropCover(c); },
-    removeAll(entryId) { for (const c of allCovers(entryId)) dropCover(c); },
+    remove(entryId, id, kind = "entry") { for (const c of allCovers(entryId, kind)) if (c.id === Number(id)) dropCover(c); },
+    removeAll(entryId, kind = "entry") { for (const c of allCovers(entryId, kind)) dropCover(c); },
+    /** Every cover still waiting for the author, newest first. */
+    waiting: () => db.prepare("SELECT * FROM covers WHERE state = 'waiting' ORDER BY id DESC").all(),
   };
 
   /** The four marks. A check with something that must be put right is not a pass. */
