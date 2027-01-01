@@ -141,6 +141,24 @@ The first pieces of THE EDITORIAL BAND (DAEMONS, `docs/superpowers/specs/2026-12
 4. Port 4785; repo name `daemons-blog`; symlink `blog/` from DAEMONS.
 5. A reader's last theme is remembered in a cookie; that is their "configuration" in v1.
 
+## THE DESK, whole posts and letters (2027-01-01, DRAFT)
+
+DAEMONS' `docs/superpowers/specs/2026-12-31-blog-band-design.md`, sections 4, 9, 14 and 15, is the design; this is what is here.
+
+| Address | Key | What |
+|---|---|---|
+| `GET /api/desk` | any | The types, the requests waiting, the ideas in the author's order, and the ones let go |
+| `POST /api/ideas` | any | An idea for the plan (`src/desk.mjs`, twelve open at most) |
+| `PUT /api/requests/<id>` | a writer's | `{ticket}`: the request is filed as that ticket, once |
+| `PUT /api/checks/<id>` | a reader's | `{mark, by, findings}` of these very words. A finding is a `must` or a `suggest` |
+| `PUT /api/covers/<id>?alt=` | a reader's | PNG, JPEG or WebP, known by its bytes, with a description |
+| `POST /api/letter` | none | A reader's letter, while letters are open |
+
+- `/desk/` is the author's only. The blog holds no key to the tickets: a request waits until DAEMONS' `tools/editorial.py` fetches it.
+- A daemon's post that lacks its check, cover or reading is held once on *Publish*; *Publish anyway* publishes it.
+- LANGMUSAI (`house_voice` in the settings) files by subject; *Daemon entry* is for guests.
+- A cover and a letter are public only once approved. The home model that answers has no tools, and a letter is framed as a stranger's words.
+
 ## Left to the builder
 
 - Markdown renderer and HTML sanitiser (small vetted dependencies are fine).

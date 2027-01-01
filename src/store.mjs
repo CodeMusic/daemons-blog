@@ -102,7 +102,7 @@ export function makeStore(db) {
     remove(id) {
       setSetting(db, "last_entry", lastEntry());
       db.prepare("DELETE FROM notes WHERE entry_id = ?").run(id);
-      db.prepare("DELETE FROM pieces WHERE entry_id = ?").run(id);
+      for (const t of ["pieces", "checks", "covers", "letters"]) db.prepare(`DELETE FROM ${t} WHERE entry_id = ?`).run(id);
       db.prepare("DELETE FROM versions WHERE target_kind = 'entry' AND target_id = ?").run(id);
       db.prepare("DELETE FROM entries WHERE id = ?").run(id);
     },
@@ -132,7 +132,13 @@ export function makeStore(db) {
     claim(id) { db.prepare("UPDATE pieces SET theirs = 1 WHERE entry_id = ?").run(id); },
   };
 
+  let inside = false;
   function tx(f) {
+    if (inside) return f();      // one within another is part of it
+    inside = true;
+    try { return txn(f); } finally { inside = false; }
+  }
+  function txn(f) {
     db.exec("BEGIN");
     try { const out = f(); db.exec("COMMIT"); return out; } catch (e) { db.exec("ROLLBACK"); throw e; }
   }

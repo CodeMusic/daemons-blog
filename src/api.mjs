@@ -2,13 +2,14 @@
 // with its sources, changes or withdraws it while nobody has saved it, and never publishes. The reader's side: the words
 // to be read aloud, and their recording.
 import { decodeEntities } from "./archive.mjs";
+import { GUEST_TYPE, houseVoice } from "./desk.mjs";
 import { clean, excerpt } from "./markdown.mjs";
 import { isMp3, markOf } from "./readings.mjs";
 import { voiceName } from "./views.mjs";
 
 export const PAGE = 50;
 export const MAX_WAITING = 3;            // a daemon's drafts waiting for the author, at most
-const LIMITS = { title: 200, body: 40_000, sources: 20, audio: 40 << 20 };
+const LIMITS = { title: 200, body: 40_000, sources: 20, audio: 40 << 20, picture: 12 << 20 };
 
 class Refused extends Error { constructor(status, message) { super(message); this.status = status; } }
 const refuse = (status, message) => { throw new Refused(status, message); };
@@ -42,17 +43,19 @@ async function readJson(req) {
   return v && typeof v === "object" && !Array.isArray(v) ? v : refuse(400, "That is not a JSON object.");
 }
 
-export function makeApi({ db, store, checker, keys, readings, daemons, archivePublic, blogs }) {
+export function makeApi({ db, store, checker, keys, readings, daemons, archivePublic, blogs, desk }) {
   const { entries, pieces } = store;
   const by = (voice) => voiceName(voice, daemons);
 
-  function draftFields(f) {
+  function draftFields(f, key) {
     if (f.state !== undefined && f.state !== "draft") refuse(400, "The door takes drafts only. The author publishes.");
     const title = String(f.title ?? "").trim(), body_md = String(f.body_md ?? "").trim(), ticket = String(f.ticket ?? "").trim();
     if (!title || title.length > LIMITS.title) refuse(400, `A draft needs a title of at most ${LIMITS.title} characters.`);
     if (!body_md || body_md.length > LIMITS.body) refuse(400, `A draft needs words, at most ${LIMITS.body} characters.`);
     if (ticket && !/^[A-Z]-\d+$/.test(ticket)) refuse(400, "A ticket looks like T-123.");
-    const type = String(f.type ?? "daemon");
+    const house = key.voice === houseVoice(db), type = String(f.type || (house ? "" : GUEST_TYPE));
+    const choices = () => store.types.list().filter((t) => !t.builtin && !(house && t.slug === GUEST_TYPE)).map((t) => t.slug).join(", ");
+    if (house && (!type || type === GUEST_TYPE)) refuse(400, `File it by its subject: ${choices()}. That type is for guests.`);
     if (!store.types.get(type)) refuse(400, `There is no type "${type.slice(0, 40)}".`);
     const sources = cleanSources(f.sources);
     if (!checker.ok) refuse(503, "The secret patterns are missing on this machine, so no draft is taken.");
@@ -65,7 +68,7 @@ export function makeApi({ db, store, checker, keys, readings, daemons, archivePu
   const brief = (p) => {
     const e = entries.get(p.entry_id);
     return { id: e.id, title: e.state === "published" ? e.title : p.title, by: by(p.voice),     // the daemon's own title, not the author's unpublished one
-      state: stateOf(e, p), ticket: p.ticket, written: p.written,
+      state: stateOf(e, p), ticket: p.ticket, written: p.written, ...(e.state === "published" ? {} : { whole: desk.whole(e) }),
       ...(e.state === "published" ? { path: `/entry/${e.slug}/` } : {}) };
   };
   /** A writer's own piece, still its to change. */
@@ -113,6 +116,50 @@ export function makeApi({ db, store, checker, keys, readings, daemons, archivePu
       return { total: found.length, page, more: found.length > from + PAGE, posts: found.slice(from, from + PAGE).map(({ src, ...p }) => ({ ...p, excerpt: excerpt(src, 160) })) };
     }
 
+    // THE DESK, for the daemons: what is asked for and planned, and what they bring to it
+    if (path === "/api/desk" || path === "/api/ideas" || (m = path.match(/^\/api\/(requests|checks|covers)\/(\d{1,9})$/))) {
+      const key = keys.of(req);
+      if (!key) refuse(401, "This needs a daemon's key, from home.");
+      const is = (kind) => { if (key.kind !== kind) refuse(403, `That takes a ${kind}'s key.`); };
+      const clear = (text) => {
+        if (!checker.ok) refuse(503, "The secret patterns are missing on this machine, so nothing is taken.");
+        const hits = checker.check(text);
+        if (hits.length) refuse(422, `It matched: ${hits.join(", ")}.`);
+      };
+      if (path === "/api/desk" && method === "GET") return {
+        types: store.types.list().filter((t) => !t.builtin).map(({ slug, name, blurb }) => ({ slug, name, blurb, guests: slug === GUEST_TYPE })),
+        requests: desk.requests.list().filter((r) => r.state === "queued").map(({ id, kind, type, words, created }) => ({ id, kind, type, words, created })),
+        ideas: desk.ideas.open().map(({ id, title, about, type, note }) => ({ id, title, about, type, note })),
+        let_go: desk.ideas.dropped().map(({ title, note }) => ({ title, note })) };
+      if (path === "/api/ideas" && method === "POST") {
+        const f = await readJson(req);
+        clear([f.title, f.about].join("\n"));
+        return { status: 201, id: desk.ideas.add({ title: f.title, about: f.about, type: f.type, by: String(f.by ?? key.kind).slice(0, 40) }) };
+      }
+      const id = m && Number(m[2]);
+      if (m?.[1] === "requests" && method === "PUT") {
+        is("writer");
+        const { ticket } = desk.requests.filed(id, (await readJson(req)).ticket);
+        return { id, state: "filed", ticket };
+      }
+      if (m?.[1] === "checks" && method === "PUT") {
+        is("reader");
+        const f = await readJson(req), e = aloud(id);
+        if (markOf(e) !== f.mark) refuse(409, "The words have changed since this was checked. Read them again.");
+        const c = desk.checks.add(e, f);
+        return { status: 201, entry: id, must: c.findings.filter((x) => x.kind === "must").length, suggest: c.findings.filter((x) => x.kind === "suggest").length };
+      }
+      if (m?.[1] === "covers" && method === "PUT") {
+        is("reader");
+        aloud(id);
+        const alt = url.searchParams.get("alt") ?? "";
+        clear(alt);
+        const c = desk.covers.add(aloud(id), await readBytes(req, LIMITS.picture), alt);
+        return { status: 201, id: c.id, entry: id, state: c.state };
+      }
+      refuse(405, "The desk does not do that.");
+    }
+
     if (path === "/api/drafts" || path.startsWith("/api/drafts/") || path.startsWith("/api/readings/")) {
       const key = keys.of(req);
       if (!key) refuse(401, "This needs a daemon's key, from home.");
@@ -123,7 +170,7 @@ export function makeApi({ db, store, checker, keys, readings, daemons, archivePu
         .filter((p) => key.kind === "writer" || /^daemon:\d+$/.test(entries.get(p.entry_id).voice)).map(brief) };
       if (path === "/api/drafts" && method === "POST") {
         writer();
-        const f = draftFields(await readJson(req));
+        const f = draftFields(await readJson(req), key);
         if (pieces.list(key.voice).filter((p) => brief(p).state === "waiting").length >= MAX_WAITING)
           refuse(429, `${MAX_WAITING} of your drafts are waiting for the author already.`);
         const id = store.tx(() => {
@@ -137,11 +184,11 @@ export function makeApi({ db, store, checker, keys, readings, daemons, archivePu
         const id = Number(m[1]);
         if (method === "GET") {
           const e = key.kind === "writer" ? mine(key, id).e : aloud(id), p = pieces.get(id);
-          return { ...(p ? brief(p) : { id, title: e.title, by: by(e.voice), state: e.state }), voice: e.voice, title: e.title, type: e.type, text: e.body_md, sources: p?.sources ?? [], mark: markOf(e) };
+          return { ...(p ? brief(p) : { id, title: e.title, by: by(e.voice), state: e.state }), voice: e.voice, title: e.title, type: e.type, text: e.body_md, sources: p?.sources ?? [], mark: markOf(e), check: desk.checks.current(e)?.findings ?? null };
         }
         if (method === "PUT") {
           writer(); mine(key, id);
-          const f = draftFields(await readJson(req));
+          const f = draftFields(await readJson(req), key);
           const { p } = mine(key, id);        // again: the author may have saved it while this was arriving
           store.tx(() => {
             entries.save({ id, title: f.title, body_md: f.body_md, type: f.type, voice: key.voice, state: "draft" });
@@ -149,7 +196,7 @@ export function makeApi({ db, store, checker, keys, readings, daemons, archivePu
           });
           return { ...brief(pieces.get(id)), mark: markOf(entries.get(id)) };
         }
-        if (method === "DELETE") { writer(); mine(key, id); readings.removeAll(id); entries.remove(id); return { id, state: "withdrawn" }; }
+        if (method === "DELETE") { writer(); mine(key, id); readings.removeAll(id); desk.covers.removeAll(id); entries.remove(id); return { id, state: "withdrawn" }; }
       }
       if (method === "PUT" && (m = path.match(/^\/api\/readings\/(\d{1,9})$/))) {
         reader();
@@ -174,7 +221,7 @@ export function makeApi({ db, store, checker, keys, readings, daemons, archivePu
       if (!out) return false;
       if (out.status) ({ status, ...out } = out);
     } catch (e) {
-      if (!(e instanceof Refused)) throw e;
+      if (!e.status) throw e;
       status = e.status; out = { error: e.message };
     }
     res.writeHead(status, { "content-type": "application/json; charset=utf-8", "x-content-type-options": "nosniff", "cache-control": "no-store",

@@ -52,14 +52,20 @@ const pieceBox = (piece, daemons) => !piece ? "" : `<div class="piece"><h2>From 
 <ol class="sources">${piece.sources.map((s) => `<li>${s.url ? `<a href="${h(s.url)}" rel="noopener noreferrer" target="_blank">${h(s.title)}</a>` : h(s.title)}${s.note ? ` <span class="hint">${h(s.note)}</span>` : ""}</li>`).join("")}</ol>
 <p class="hint">Its sources, for you only. ${piece.theirs ? "You have saved this draft, so it is yours: the daemon can no longer change it." : "Until you save it, the daemon can still change it."}</p></div>`;
 
-export function editor({ entry, types, daemons, notes, user, csrf, msg, error, voiceReady, piece = null, reading = null, warn = null, action = "" }) {
+const LACKS = { words: "words", check: "a check that passes", cover: "a cover", reading: "a reading of these words" };
+/** What the checker found, of these very words. Its edits are suggestions: the author makes them, or does not. */
+const checkBox = (check) => !check ? "" : `<div class="piece"><h2>The check${check.by ? ` <span class="hint">${h(check.by)}</span>` : ""}</h2>
+${check.findings.length ? check.findings.map((f) => `<div class="finding ${f.kind}"><span class="pending">${f.kind === "must" ? "must be put right" : "suggested"}</span><p>${h(f.why)}</p>
+${f.was ? `<p class="was"><span class="hint">as it is</span> ${h(f.was)}</p>` : ""}${f.now ? `<p class="now"><span class="hint">instead</span> ${h(f.now)}</p>` : ""}</div>`).join("") : `<p>Nothing to put right.</p>`}</div>`;
+
+export function editor({ entry, types, daemons, notes, user, csrf, msg, error, voiceReady, piece = null, reading = null, cover = null, check = null, warn = null, lacks = [], action = "" }) {
   const e = entry ?? { title: "", body_md: "", type: types[0]?.slug, voice: "author", state: "draft" };
   const voiceOpts = `<option value="author" ${e.voice === "author" ? "selected" : ""}>The author</option>` +
     daemons.map((d) => `<option value="daemon:${d.number}" ${e.voice === `daemon:${d.number}` ? "selected" : ""}>${h(d.name)} (${h(d.types.join("/"))})</option>`).join("");
   return layout({ title: entry?.id ? `Edit: ${entry.title}` : "New entry", nav: "write", user, body: `<section class="panel">
-<p class="crumb"><a href="/write/">WRITE</a></p><h1>${entry?.id ? "Edit" : "New entry"}</h1>${flash(msg)}${flash(error, "bad")}${warn ? flash(`Not published. The check found: ${warn.join(", ")}. Change the words, or publish anyway below.`, "bad") : ""}
+<p class="crumb"><a href="/write/">WRITE</a></p><h1>${entry?.id ? "Edit" : "New entry"}</h1>${flash(msg)}${flash(error, "bad")}${warn?.length ? flash(`Not published. The check found: ${warn.join(", ")}. Change the words, or publish anyway below.`, "bad") : ""}${lacks.length ? flash(`Not published yet. It is still without ${lacks.map((k) => LACKS[k]).join(", and without ")}. Wait for it, or publish anyway below.`, "bad") : ""}
 <form method="post" action="/write/${entry?.id ?? "new"}" class="stack editor">${csrfField(csrf)}
-${reading ? `<input type="hidden" name="reading" value="${reading.id}">` : ""}
+${reading ? `<input type="hidden" name="reading" value="${reading.id}">` : ""}${cover ? `<input type="hidden" name="cover" value="${cover.id}">` : ""}
 <label>Title <input name="title" value="${h(e.title)}" required></label>
 <div class="row">
 <label>Type <select name="type">${types.map((t) => `<option value="${h(t.slug)}" ${t.slug === e.type ? "selected" : ""}>${h(t.name)}</option>`).join("")}</select></label>
@@ -74,6 +80,11 @@ ${warn ? `<button name="anyway" value="${h(action)}">Publish anyway</button>` : 
 ${entry?.state === "published" ? `<button name="action" value="unpublish">Unpublish</button>` : ""}
 ${entry?.id ? `<a href="/entry/${h(entry.slug)}/">view</a>` : ""}</div></form>
 ${entry?.id ? pieceBox(piece, daemons) : ""}
+${entry?.id ? checkBox(check) : ""}
+${cover ? `<div class="piece"><h2>The cover</h2><img src="/media/${h(cover.file)}" alt="${h(cover.alt)}" class="made-image"><p class="hint">Described as: ${h(cover.alt)}</p>
+<form method="post" action="/write/${entry.id}/cover" class="inline">${csrfField(csrf)}<input type="hidden" name="cover" value="${cover.id}">
+${cover.state !== "approved" ? `<button name="action" value="approve">Approve the cover</button>` : ""}<button name="action" value="remove">Remove it</button></form>
+<p class="hint">Publishing approves it too.</p></div>` : ""}
 ${reading ? `<div class="piece"><h2>The reading</h2>${player(reading, entry, daemons, { user })}
 <form method="post" action="/write/${entry.id}/reading" class="inline">${csrfField(csrf)}<input type="hidden" name="reading" value="${reading.id}">
 ${reading.state !== "approved" ? `<button name="action" value="approve">Approve the reading</button>` : ""}<button name="action" value="remove">Remove it</button></form>

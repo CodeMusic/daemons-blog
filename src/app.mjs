@@ -14,6 +14,9 @@ import { draftInVoice } from "./voice.mjs";
 import { makeApi } from "./api.mjs";
 import { makeKeys } from "./keys.mjs";
 import { makeReadings } from "./readings.mjs";
+import { chatPrompt, houseVoice, LIMITS, makeDesk, parseAnswer } from "./desk.mjs";
+import { answerPrompt, makeLetters } from "./letters.mjs";
+import { deskPage, lettersBlock } from "./deskviews.mjs";
 
 const TYPES = { ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".png": "image/png",
   ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml",
@@ -34,7 +37,24 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
   V.setPen(setting(db, "pen_name", ""));
   const archivePublic = () => setting(db, "archive_public", "0") === "1";
   const keys = makeKeys(db), readings = makeReadings({ db, mediaDir });
-  const api = makeApi({ db, store, checker, keys, readings, daemons, archivePublic, blogs: V.BLOGS });
+  const desk = makeDesk({ db, store, mediaDir, readings }), letters = makeLetters(db);
+  const api = makeApi({ db, store, checker, keys, readings, daemons, archivePublic, blogs: V.BLOGS, desk });
+  const daemonOf = (voice) => daemons.find((d) => `daemon:${d.number}` === voice);
+
+  /** LANGMUSAI's answer at the desk. The page asks again until it is here. */
+  async function answerAtDesk(id, daemon) {
+    try {
+      const types = store.types.list();
+      const { system, user } = chatPrompt({ daemon, types, desk, published: store.entries.published({ limit: 12 }), history: desk.chat.last(13) });
+      const got = parseAnswer(await makers.chat(system, user, 500), types);
+      if (!got.text) throw new Error("no words");
+      const hits = checker.check(`${got.text}\n${got.card?.words ?? ""}`);
+      desk.chat.done(id, hits.length ? { text: "I had an answer, and it touched something that must not be said. Ask me another way.", state: "failed" } : got);
+    } catch (e) {
+      log(`the desk: ${e.message}`);
+      desk.chat.done(id, { text: "I could not answer just now. Ask me again in a minute.", state: "failed" });
+    }
+  }
 
   const send = (res, status, body, type = "text/html; charset=utf-8", headers = {}) => {
     res.writeHead(status, { "content-type": type, "x-content-type-options": "nosniff", "referrer-policy": "same-origin", ...headers });
@@ -112,27 +132,40 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
           if (!e || (!user && (e.state !== "published" || readings.current(e)?.id !== r.id))) return notFound(res, user);
           return serveFile(req, res, mediaDir, rel, "private, no-cache") || notFound(res, user);
         }
+        if (rel.startsWith("covers/")) {        // seen by a reader only when approved, on a published post
+          const c = desk.covers.byFile(rel), e = c && store.entries.get(c.entry_id);
+          if (!e || (!user && (e.state !== "published" || desk.covers.current(e)?.id !== c.id))) return notFound(res, user);
+          return serveFile(req, res, mediaDir, rel, "private, no-cache") || notFound(res, user);
+        }
         return serveFile(req, res, mediaDir, rel) || notFound(res, user);
       }
 
+      if (method === "POST" && path === "/api/letter") {
+        const f = await readForm(req, 32_768), e = store.entries.get(Number(f.id));
+        if (!e || e.state !== "published") return notFound(res, user);
+        try { letters.write(e, { name: f.name, text: f.text, asker: readerId(req, res), from: from(req) }); }
+        catch (x) { if (!x.status) throw x; return send(res, x.status, V.messagePage({ title: "Not sent", text: x.message, user })); }
+        return send(res, 200, V.messagePage({ title: "Sent", text: "Thank you. Your letter is with the author, who reads it before anyone else does.", user }));
+      }
       if (path.startsWith("/api/") && await api(req, res, path, url)) return;
 
       // the reader's pages
       if (method === "GET" && path === "/") {
         const archiveCount = archivePublic() ? Object.values(counts()).reduce((a, b) => a + b, 0) : 0;
-        return send(res, 200, V.homePage({ entries: store.entries.published(), types: store.types.list(), daemons, user, archiveCount }));
+        return send(res, 200, V.homePage({ covers: desk.covers, entries: store.entries.published(), types: store.types.list(), daemons, user, archiveCount }));
       }
       if (method === "GET" && (m = path.match(/^\/type\/([a-z0-9-]+)\/?$/))) {
         const type = store.types.get(m[1]);
         if (!type) return notFound(res, user);
-        return send(res, 200, V.typePage({ type, entries: store.entries.published({ type: type.slug }), types: store.types.list(), daemons, user }));
+        return send(res, 200, V.typePage({ covers: desk.covers, type, entries: store.entries.published({ type: type.slug }), types: store.types.list(), daemons, user }));
       }
       if (method === "GET" && (m = path.match(/^\/entry\/([a-z0-9-]+)\/?$/))) {
         const entry = store.entries.bySlug(m[1]);
         if (!entry || (entry.state !== "published" && !user)) return notFound(res, user);
         const asker = readerId(req, res);
         return send(res, 200, V.entryPage({ entry, type: store.types.get(entry.type), notes: store.notes.of(entry.id), daemons, user, reading: readings.current(entry, { waiting: Boolean(user) }),
-          versions: syn.of("entry", entry.id, { asker, user }), themes: store.themes.list(), synEnabled: synReady() && entry.state === "published" }));
+          versions: syn.of("entry", entry.id, { asker, user }), themes: store.themes.list(), synEnabled: synReady() && entry.state === "published",
+          cover: desk.covers.current(entry, { waiting: Boolean(user) }), after: entry.state === "published" ? lettersBlock({ entry, letters: letters.of(entry.id), daemons, open: letters.open() }) : "" }));
       }
       if (method === "GET" && path === "/feed.xml") {
         const items = store.entries.published({ limit: 30 }).map((e) => `<item><title>${h(e.title)}</title><link>${h(`${url.origin}/entry/${e.slug}/`)}</link>` +
@@ -205,7 +238,7 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
       if (path === "/signout") { auth.signOut(req); return redirect(res, "/", { "set-cookie": "blog_session=; Path=/; Max-Age=0" }); }
 
       // everything below is the author's
-      const mine = ["/write", "/types", "/themes", "/versions", "/flagged", "/names", "/keys", "/notes", "/api/preview"];
+      const mine = ["/desk", "/write", "/types", "/themes", "/versions", "/flagged", "/names", "/keys", "/notes", "/api/preview"];
       if (!mine.some((p) => path === p || path.startsWith(p + "/"))) return notFound(res, user);
       if (!user) return redirect(res, "/signin");
       let form = {};
@@ -215,6 +248,68 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
       }
       const csrf = session.csrf, msg = url.searchParams.get("msg") ?? "";
       const voiceReady = synReady() && daemons.length > 0;
+
+      if (path === "/desk" || path.startsWith("/desk/")) {
+        const house = daemonOf(houseVoice(db)), chatReady = Boolean(voiceReady && house && makers);
+        const back = (msg, at = "") => redirect(res, `/desk/?msg=${encodeURIComponent(msg)}${at}`);
+        const show = (status = 200, error = url.searchParams.get("error") ?? "") => send(res, status, deskPage({ desk, letters, types: store.types.list(), daemons, house,
+          entries: store.entries.get, user, csrf, msg: error ? "" : msg, error, chatReady, warn: Number(url.searchParams.get("warn")) }));
+        if (method === "GET" && (path === "/desk" || path === "/desk/")) return show();
+        if (method === "GET" && (m = path.match(/^\/desk\/answer\/(\d+)$/))) return send(res, 200, JSON.stringify({ state: desk.chat.get(Number(m[1]))?.state ?? "gone" }), "application/json");
+        if (method !== "POST") return notFound(res, user);
+        const taken = "Asked for. It is taken up within the half hour.";
+        // what is asked for becomes a public ticket, so it is held to the same check as a post
+        const clear = (text) => { const hits = checker.check(text); if (hits.length) throw Object.assign(new Error(`Not asked for: a ticket is public, and that matched ${hits.join(", ")}.`), { status: 422 }); };
+        try {
+          if (path === "/desk/ask") { clear(form.words); desk.requests.add(form); return back(taken); }
+          if ((m = path.match(/^\/desk\/card\/(\d+)$/))) { desk.chat.press(Number(m[1])); return back(taken); }
+          if ((m = path.match(/^\/desk\/requests\/(\d+)$/))) return back(desk.requests.drop(Number(m[1])) ? "Taken back." : "It has been taken up already: its ticket is where to change it.");
+          if (path === "/desk/ideas/new") { desk.ideas.add({ title: form.title, type: form.type }); return back("Added."); }
+          if ((m = path.match(/^\/desk\/ideas\/(\d+)$/))) {
+            const id = Number(m[1]), x = desk.ideas.get(id);
+            if (!x) return notFound(res, user);
+            if (form.note !== undefined && form.action !== "drop") desk.ideas.note(id, form.note);      // whichever button: a line typed is kept
+            if (form.action === "ask") { clear([x.title, x.about, form.note].join("\n")); desk.ideas.ask(id); return back(taken); }
+            if (form.action === "up" || form.action === "down") desk.ideas.move(id, form.action === "up");
+            if (form.action === "drop") desk.ideas.drop(id);
+            return back(form.action === "drop" ? "Dropped." : "Saved.");
+          }
+          if (path === "/desk/say") {
+            if (form.action === "clear") { desk.chat.clear(); return redirect(res, "/desk/#chat"); }
+            const text = String(form.text ?? "").trim().slice(0, LIMITS.said);
+            if (!chatReady) throw Object.assign(new Error("Nobody can answer just now."), { status: 503 });
+            if (desk.chat.busy()) throw Object.assign(new Error("One thing at a time: an answer is on its way."), { status: 409 });
+            if (text) { desk.chat.add("author", text); answerAtDesk(desk.chat.add(houseVoice(db), "", "making"), house); }
+            return redirect(res, "/desk/#chat");
+          }
+          if (path === "/desk/letters/open") { letters.setOpen(form.open === "1"); return back(form.open === "1" ? "Letters are open." : "Letters are closed.", "#letters"); }
+          if ((m = path.match(/^\/desk\/letters\/(\d+)$/))) {
+            const l = letters.get(Number(m[1])), e = l && store.entries.get(l.entry_id), at = l && `#letter-${l.id}`;
+            if (!l || !e) return notFound(res, user);
+            const action = form.anyway || form.action;
+            if (action === "remove") { letters.remove(l.id); return back("Gone.", "#letters"); }
+            if (action === "down") { letters.takeDown(l.id); return back("Taken down.", "#letters"); }
+            if (action === "draft") {
+              const d = daemonOf(e.voice);
+              if (!d || l.trouble || !chatReady) return back(l.trouble ? "No daemon answers this one." : "No daemon can answer that just now.", at);
+              const { system, user: asks } = answerPrompt(d, e, l);
+              let text;
+              try { text = await makers.chat(system, asks, 400); } catch { return back(`${d.name} could not answer just now.`, at); }
+              if (checker.check(text).length) return back("The answer touched something that must not be said. Ask again.", at);
+              letters.answer(l.id, text, e.voice);
+              return back(`${d.name} has drafted an answer. Read it before you put it up.`, at);
+            }
+            if (action === "up") {
+              letters.answer(l.id, String(form.answer ?? "").slice(0, 4000), l.answer_by || e.voice);
+              const hits = form.anyway ? [] : checker.check([l.name, l.text, form.answer].join("\n"));
+              if (hits.length) return redirect(res, `/desk/?warn=${l.id}&error=${encodeURIComponent(`Not put up. The check found: ${hits.join(", ")}.`)}${at}`);
+              letters.putUp(l.id);
+              return back("It is up.", "#letters");
+            }
+          }
+        } catch (e) { if (!e.status) throw e; return show(e.status, e.message); }
+        return notFound(res, user);
+      }
 
       if (path === "/names" || path === "/names/") {
         if (method === "POST") {
@@ -246,7 +341,8 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
         if (gone && method !== "POST") return notFound(res, user);
         const show = (extra) => send(res, extra.error ? 400 : 200, A.editor({ entry, types: store.types.list(), daemons, user, csrf, voiceReady,
           notes: entry ? store.notes.of(entry.id, { all: true }) : [],
-          piece: entry ? store.pieces.get(entry.id) : null, reading: entry ? readings.current(entry, { waiting: true }) : null, ...extra }));
+          piece: entry ? store.pieces.get(entry.id) : null, reading: entry ? readings.current(entry, { waiting: true }) : null,
+          cover: entry ? desk.covers.current(entry, { waiting: true }) : null, check: entry ? desk.checks.current(entry) : null, ...extra }));
         if (method === "GET") return show({ msg });
         const fields = { id: entry?.id ?? null, title: form.title, body_md: form.body_md ?? "", type: form.type, voice: form.voice || "author" };
         if (gone) return show({ entry: { ...fields, id: null, state: "draft" }, error: "That entry was taken back or deleted while you had it open. Your words are here: save to keep them as a new entry." });
@@ -265,18 +361,21 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
         if (state === "published" && !form.anyway) {     // the author may go ahead: it is their blog
           const hits = checker.check(`${fields.title}\n${fields.body_md}`);
           if (!checker.ok) hits.push("nothing for the secrets, whose patterns are missing on this machine");
-          if (hits.length) return show({ entry: { ...(entry ?? {}), ...fields, state: entry?.state ?? "draft" }, warn: hits, action: action || "draft" });
+          // a daemon's post is whole before it goes up; the author may still decide otherwise
+          const lacks = action === "publish" && entry && store.pieces.get(entry.id) ? desk.missing({ ...entry, ...fields, title: String(fields.title ?? "").trim() }) : [];
+          if (hits.length || lacks.length) return show({ entry: { ...(entry ?? {}), ...fields, state: entry?.state ?? "draft" }, warn: hits, lacks, action: action || "draft" });
         }
         try {
           const id = store.entries.save({ ...fields, state });
           store.pieces.claim(id);
           if (action === "publish" && form.reading) readings.approve(store.entries.get(id), form.reading);   // the one the author could hear
+          if (action === "publish" && form.cover) desk.covers.approve(store.entries.get(id), form.cover);
           return redirect(res, `/write/${id}?msg=${encodeURIComponent(state === "published" ? "Published." : "Saved.")}`);
         } catch (e) { return show({ entry: entry ? { ...entry, ...fields } : { ...fields, state: "draft" }, error: e.message }); }
       }
       if (method === "POST" && (m = path.match(/^\/write\/(\d+)\/delete$/))) {
         const id = Number(m[1]);
-        readings.removeAll(id);
+        readings.removeAll(id); desk.covers.removeAll(id);
         for (const v of db.prepare("SELECT id FROM versions WHERE target_kind = 'entry' AND target_id = ?").all(id)) syn.remove(v.id);   // its files too
         store.entries.remove(id);
         return redirect(res, "/write/?msg=Deleted."); }
@@ -285,6 +384,12 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
         if (!entry) return notFound(res, user);
         const ok = form.action === "approve" ? readings.approve(entry, form.reading) : (readings.remove(entry.id, form.reading), true);
         return redirect(res, `/write/${entry.id}?msg=${encodeURIComponent(!ok ? "The words have changed since that reading." : form.action === "approve" ? "The reading is approved." : "The reading is removed.")}`);
+      }
+      if (method === "POST" && (m = path.match(/^\/write\/(\d+)\/cover$/))) {
+        const entry = store.entries.get(Number(m[1]));
+        if (!entry) return notFound(res, user);
+        const ok = form.action === "approve" ? desk.covers.approve(entry, form.cover) : (desk.covers.remove(entry.id, form.cover), true);
+        return redirect(res, `/write/${entry.id}?msg=${encodeURIComponent(!ok ? "That cover is gone." : form.action === "approve" ? "The cover is approved." : "The cover is removed.")}`);
       }
       if (method === "POST" && (m = path.match(/^\/write\/(\d+)\/note$/))) {
         const entry = store.entries.get(Number(m[1]));
