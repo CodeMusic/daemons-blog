@@ -16,14 +16,14 @@ export function deskPage({ desk, letters, types, daemons, house, entries, user, 
   const button = (action, value, label, extra = "") => `<button name="action" value="${value}" ${extra}>${label}</button>`;
   const waiting = letters.waiting(), up = letters.up();
   const letter = (l) => {
-    const e = entries(l.entry_id), answerer = l.answer_by || e?.voice || "author", own = (e?.voice ?? "author") === "author";
+    const e = entries(l.entry_id), answerer = l.trouble ? "author" : l.answer_by || e?.voice || "author", own = answerer === "author";
     return `<div class="vrow letter-row" id="letter-${l.id}"><div><b>${h(l.name || "A reader")}</b> <span class="hint">on ${e ? `<a href="/entry/${h(e.slug)}/">${h(e.title)}</a>` : "a post that is gone"} · ${h(l.created.slice(0, 10))}</span></div>
 ${l.trouble ? `<p class="flash bad">This may be someone in trouble. No daemon will answer it: it is yours to read, and to decide.</p>` : ""}
 <p class="said">${h(l.text)}</p>
 <form method="post" action="/desk/letters/${l.id}" class="stack">${token}
 <label>${own ? "Your answer" : `${h(voiceName(answerer, daemons))}'s answer`} <textarea name="answer" rows="3" maxlength="4000">${h(l.answer)}</textarea></label>
 <div class="row">${l.state === "waiting" ? button("letter", "up", "Put it up", 'class="primary"') : button("letter", "up", "Save the answer") + button("letter", "down", "Take it down")}
-${!own && !l.trouble ? button("letter", "draft", `Ask ${h(voiceName(e.voice, daemons))} for an answer`, chatReady ? "" : "disabled") : ""}
+${!own && l.state === "waiting" ? button("letter", "draft", `Ask ${h(voiceName(e.voice, daemons))} for an answer`, chatReady ? "" : "disabled") : ""}
 ${button("letter", "remove", l.state === "waiting" ? "Let it go" : "Delete it")}
 ${warn === l.id ? `<button name="anyway" value="up">Put it up anyway</button>` : ""}</div></form></div>`;
   };

@@ -267,12 +267,13 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
         if (method !== "POST") return notFound(res, user);
         const taken = "Asked for. It is taken up within the half hour.";
         // what is asked for becomes a public ticket, so it is held to the same check as a post
-        const clear = (text) => { const hits = checker.check(text); if (hits.length) throw Object.assign(new Error(`Not asked for: a ticket is public, and that matched ${hits.join(", ")}.`), { status: 422 }); };
+        const clear = (text) => { if (!checker.ok) throw Object.assign(new Error("Not taken: the secret patterns are missing on this machine, and a ticket is public."), { status: 503 });
+          const hits = checker.check(text); if (hits.length) throw Object.assign(new Error(`Not asked for: a ticket is public, and that matched ${hits.join(", ")}.`), { status: 422 }); };
         try {
           if (path === "/desk/ask") { clear(form.words); desk.requests.add(form); return back(taken); }
-          if ((m = path.match(/^\/desk\/card\/(\d+)$/))) { desk.chat.press(Number(m[1])); return back(taken); }
+          if ((m = path.match(/^\/desk\/card\/(\d+)$/))) { clear(JSON.parse(desk.chat.get(Number(m[1]))?.card ?? "{}").words); desk.chat.press(Number(m[1])); return back(taken); }
           if ((m = path.match(/^\/desk\/requests\/(\d+)$/))) return back(desk.requests.drop(Number(m[1])) ? "Taken back." : "It has been taken up already: its ticket is where to change it.");
-          if (path === "/desk/ideas/new") { desk.ideas.add({ title: form.title, type: form.type }); return back("Added."); }
+          if (path === "/desk/ideas/new") { clear(form.title); desk.ideas.add({ title: form.title, type: form.type }); return back("Added."); }
           if ((m = path.match(/^\/desk\/ideas\/(\d+)$/))) {
             const id = Number(m[1]), x = desk.ideas.get(id);
             if (!x) return notFound(res, user);
@@ -298,6 +299,7 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
             if (action === "remove") { letters.remove(l.id); return back("Gone.", "#letters"); }
             if (action === "down") { letters.takeDown(l.id); return back("Taken down.", "#letters"); }
             if (action === "draft") {
+              if (l.state !== "waiting") return back("That letter is up. Take it down first, or write the answer yourself.", at);
               const d = daemonOf(e.voice);
               if (!d || l.trouble || !chatReady) return back(l.trouble ? "No daemon answers this one." : "No daemon can answer that just now.", at);
               const { system, user: asks } = answerPrompt(d, e, l);
@@ -308,8 +310,11 @@ export function makeApp({ db, publicDir, mediaDir, checker, syn, makers, daemons
               return back(`${d.name} has drafted an answer. Read it before you put it up.`, at);
             }
             if (action === "up") {
-              letters.answer(l.id, String(form.answer ?? "").slice(0, 4000), l.answer_by || e.voice);
               const hits = form.anyway ? [] : checker.check([l.name, l.text, form.answer].join("\n"));
+              if (!form.anyway && !checker.ok) hits.push("nothing for the secrets, whose patterns are missing on this machine");
+              // one that is up is public: nothing of it is saved until it passes
+              if (hits.length && l.state === "up") return back(`Not saved, and what is up has not changed. The check found: ${hits.join(", ")}. Take the letter down to change it anyway.`, at);
+              letters.answer(l.id, String(form.answer ?? "").slice(0, 4000), l.trouble ? "author" : l.answer_by || e.voice);
               if (hits.length) return redirect(res, `/desk/?warn=${l.id}&error=${encodeURIComponent(`Not put up. The check found: ${hits.join(", ")}.`)}${at}`);
               letters.putUp(l.id);
               return back("It is up.", "#letters");
